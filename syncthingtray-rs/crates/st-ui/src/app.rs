@@ -1,0 +1,904 @@
+//! Application state and egui screens of the first-run wizard and the settings.
+//!
+//! The shell (`st-desktop`) owns the window and runs the actions returned by
+//! [`StApp::ui`] off the UI thread, then sends the results back with
+//! [`StApp::handle`].
+
+use std::path::{Path, PathBuf};
+
+use egui::{Color32, RichText};
+use st_core::settings::{AppSettings, ThemeMode, APP_DIR, APP_NAME};
+use st_core::{autostart, launcher, ClientConfig, ConnectionSettings};
+
+use crate::theme;
+use crate::wizard::{self, ConnectionInfo};
+
+/// Work the shell has to do outside the UI thread.
+#[derive(Debug, Clone)]
+pub enum Action {
+    /// Test the connection with these client settings.
+    TestConnection(ClientConfig),
+    /// Start the Syncthing binary.
+    LaunchSyncthing {
+        program: PathBuf,
+        args: Vec<String>,
+        home: Option<PathBuf>,
+    },
+}
+
+/// Result sent back by the shell after an [`Action`].
+#[derive(Debug)]
+pub enum Message {
+    ConnectionTested(Result<ConnectionInfo, String>),
+    LauncherStarted(Result<(), String>),
+}
+
+/// Which screen is shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Screen {
+    Wizard,
+    Settings,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WizardStep {
+    Welcome,
+    Connection,
+    Launcher,
+    Finish,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SettingsSection {
+    Connection,
+    Launcher,
+    Appearance,
+    Notifications,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum TestState {
+    Idle,
+    Running,
+    Ok(String),
+    Failed(String),
+}
+
+/// State of the interface: settings being edited, wizard steps and test result.
+pub struct StApp {
+    settings_path: PathBuf,
+    exe: PathBuf,
+    settings: AppSettings,
+    /// Autostart state last applied for this user.
+    autostart_applied: bool,
+    screen: Screen,
+    wizard_step: WizardStep,
+    draft: AppSettings,
+    detection: Option<wizard::Detection>,
+    test: TestState,
+    section: SettingsSection,
+    show_secret: bool,
+    notice: Option<(String, bool)>,
+}
+
+impl StApp {
+    /// Loads the settings; starts with the wizard on the first run.
+    pub fn new(settings_path: PathBuf, exe: PathBuf) -> Self {
+        let settings = AppSettings::load(&settings_path);
+        let screen = if settings.wizard_completed {
+            Screen::Settings
+        } else {
+            Screen::Wizard
+        };
+        Self {
+            settings_path,
+            exe,
+            autostart_applied: settings.autostart,
+            settings,
+            screen,
+            wizard_step: WizardStep::Welcome,
+            draft: AppSettings::default(),
+            detection: None,
+            test: TestState::Idle,
+            section: SettingsSection::Connection,
+            show_secret: false,
+            notice: None,
+        }
+    }
+
+    /// Current screen, for tests and the shell.
+    pub fn screen(&self) -> Screen {
+        self.screen
+    }
+
+    /// Handles a result sent by the shell.
+    pub fn handle(&mut self, message: Message) {
+        match message {
+            Message::ConnectionTested(result) => {
+                self.test = match result {
+                    Ok(info) => TestState::Ok(success_message(&info)),
+                    Err(message) => TestState::Failed(message),
+                };
+            }
+            Message::LauncherStarted(result) => match result {
+                Ok(()) => {
+                    self.notice = Some((
+                        "Syncthing est démarré. Patiente un instant, puis teste la connexion."
+                            .to_string(),
+                        true,
+                    ));
+                }
+                Err(message) => {
+                    self.notice = Some((format!("Impossible de démarrer Syncthing : {message}"), false))
+                }
+            },
+        }
+    }
+
+    /// Draws the whole window and returns the actions to run.
+    pub fn ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) -> Vec<Action> {
+        theme::apply(ctx, self.settings.theme, &self.settings.accent);
+        let mut actions = Vec::new();
+        let dark = ui.visuals().dark_mode;
+        let accent = theme::accent_color(&self.settings.accent, dark);
+        let navigation_frame = egui::Frame::new()
+            .fill(ui.visuals().extreme_bg_color)
+            .inner_margin(egui::Margin::same(18));
+        egui::Panel::left("navigation")
+            .exact_size(224.0)
+            .resizable(false)
+            .frame(navigation_frame)
+            .show(ui, |ui| self.navigation_ui(ui, accent));
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().inner_margin(egui::Margin::same(24)))
+            .show(ui, |ui| match self.screen {
+                Screen::Wizard => self.wizard_ui(ui, accent, &mut actions),
+                Screen::Settings => self.settings_ui(ui, accent, &mut actions),
+            });
+        actions
+    }
+
+    // --- wizard ---------------------------------------------------------
+
+    fn restart_wizard(&mut self) {
+        self.screen = Screen::Wizard;
+        self.wizard_step = WizardStep::Welcome;
+        self.test = TestState::Idle;
+        self.notice = None;
+    }
+
+    /// Runs the detection and goes to the connection step.
+    fn detect_and_continue(&mut self) {
+        let detection = wizard::detect();
+        let mut draft = self.settings.clone();
+        draft.wizard_completed = false;
+        if detection.config_file.is_some() {
+            draft.connection.url = detection.url.clone();
+            draft.connection.api_key = detection.api_key.clone();
+        }
+        if draft.connection.syncthing_binary.is_empty() {
+            if let Some(binary) = &detection.binary {
+                draft.connection.syncthing_binary = binary.display().to_string();
+            }
+        }
+        self.draft = draft;
+        self.detection = Some(detection);
+        self.test = TestState::Idle;
+        self.notice = None;
+        self.wizard_step = WizardStep::Connection;
+    }
+
+    fn redetect(&mut self) {
+        let detection = wizard::detect();
+        if detection.config_file.is_some() {
+            self.draft.connection.url = detection.url.clone();
+            self.draft.connection.api_key = detection.api_key.clone();
+            self.notice = Some((
+                format!("Configuration Syncthing trouvée : {}", detection.url),
+                true,
+            ));
+        } else {
+            self.notice = Some((
+                "Aucune configuration Syncthing trouvée. Renseigne les champs à la main."
+                    .to_string(),
+                false,
+            ));
+        }
+        if self.draft.connection.syncthing_binary.is_empty() {
+            if let Some(binary) = &detection.binary {
+                self.draft.connection.syncthing_binary = binary.display().to_string();
+            }
+        }
+        self.detection = Some(detection);
+        self.test = TestState::Idle;
+    }
+
+    /// Ends the wizard: saves the settings and shows the settings screen.
+    fn finish_wizard(&mut self) {
+        self.draft.wizard_completed = true;
+        self.settings = self.draft.clone();
+        self.screen = Screen::Settings;
+        self.section = SettingsSection::Connection;
+        self.save_settings();
+    }
+
+    fn save_settings(&mut self) {
+        if let Err(err) = self.settings.save(&self.settings_path) {
+            self.notice = Some((format!("Échec de l'enregistrement : {err}"), false));
+            return;
+        }
+        let desired = self.settings.autostart;
+        if desired != self.autostart_applied {
+            match apply_autostart(&self.exe, desired) {
+                Ok(()) => self.autostart_applied = desired,
+                Err(err) => {
+                    self.notice = Some((
+                        format!("Réglages enregistrés, mais démarrage automatique impossible : {err}"),
+                        false,
+                    ));
+                    return;
+                }
+            }
+        }
+        self.notice = Some(("Réglages enregistrés.".to_string(), true));
+    }
+
+    // --- drawing: navigation --------------------------------------------
+
+    fn navigation_ui(&mut self, ui: &mut egui::Ui, accent: Color32) {
+        ui.label(RichText::new("Syncthing Tray").size(20.0).strong());
+        ui.label(RichText::new("Rust").size(12.0).weak());
+        ui.add_space(18.0);
+        if self.screen == Screen::Wizard {
+            ui.label(RichText::new("Assistant de démarrage").strong());
+            return;
+        }
+        for (section, label) in [
+            (SettingsSection::Connection, "Connexion"),
+            (SettingsSection::Launcher, "Syncthing intégré"),
+            (SettingsSection::Appearance, "Interface"),
+            (SettingsSection::Notifications, "Notifications"),
+        ] {
+            if nav_button(ui, self.section == section, label, accent).clicked() {
+                self.section = section;
+                self.notice = None;
+            }
+        }
+        ui.add_space(18.0);
+        ui.separator();
+        ui.add_space(6.0);
+        if nav_button(ui, false, "Relancer l'assistant", accent).clicked() {
+            self.restart_wizard();
+        }
+    }
+
+    // --- drawing: wizard ------------------------------------------------
+
+    fn wizard_ui(&mut self, ui: &mut egui::Ui, accent: Color32, actions: &mut Vec<Action>) {
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let step = match self.wizard_step {
+                    WizardStep::Welcome => 1,
+                    WizardStep::Connection => 2,
+                    WizardStep::Launcher => 3,
+                    WizardStep::Finish => 4,
+                };
+                ui.label(
+                    RichText::new(format!(
+                        "Assistant de premier lancement — étape {step} sur 4"
+                    ))
+                    .size(13.0)
+                    .weak(),
+                );
+                ui.add_space(4.0);
+                match self.wizard_step {
+                    WizardStep::Welcome => self.wizard_welcome(ui, accent),
+                    WizardStep::Connection => self.wizard_connection(ui, accent, actions),
+                    WizardStep::Launcher => self.wizard_launcher(ui, accent, actions),
+                    WizardStep::Finish => self.wizard_finish(ui, accent),
+                }
+                self.notice_ui(ui);
+            });
+    }
+
+    fn wizard_welcome(&mut self, ui: &mut egui::Ui, accent: Color32) {
+        let mut start = false;
+        theme::card(ui, |ui| {
+            ui.heading("Bienvenue dans Syncthing Tray");
+            ui.add_space(6.0);
+            ui.label(
+                "Cette application affiche l'état de Syncthing et permet de le piloter. \
+                 Elle se connecte à Syncthing par son API REST : il faut son adresse et sa clé API.",
+            );
+            ui.add_space(6.0);
+            ui.label(
+                "L'assistant cherche l'installation de Syncthing sur cette machine, \
+                 teste la connexion et règle le démarrage automatique.",
+            );
+            ui.add_space(14.0);
+            if theme::primary_button(ui, "Commencer", accent).clicked() {
+                start = true;
+            }
+        });
+        if start {
+            self.detect_and_continue();
+        }
+    }
+
+    fn wizard_connection(&mut self, ui: &mut egui::Ui, accent: Color32, actions: &mut Vec<Action>) {
+        let info = match &self.detection {
+            Some(detection) => match &detection.config_file {
+                Some(path) => format!("Configuration Syncthing trouvée : {}", path.display()),
+                None => "Aucune configuration Syncthing trouvée sur cette machine. \
+                         Renseigne l'adresse et la clé API."
+                    .to_string(),
+            },
+            None => "Aucune configuration Syncthing trouvée sur cette machine. \
+                     Renseigne l'adresse et la clé API."
+                .to_string(),
+        };
+        let draft = &mut self.draft.connection;
+        let show_secret = &mut self.show_secret;
+        let test = self.test.clone();
+        let mut changed = false;
+        let mut detect_clicked = false;
+        let mut test_clicked = false;
+        theme::card(ui, |ui| {
+            ui.heading("Connexion à Syncthing");
+            ui.add_space(4.0);
+            ui.label(info);
+            ui.add_space(6.0);
+            changed |= text_field(ui, "Adresse du GUI", &mut draft.url, false);
+            changed |= secret_field(ui, "Clé API", &mut draft.api_key, show_secret);
+            changed |= ui
+                .checkbox(
+                    &mut draft.auth_enabled,
+                    "Utiliser un nom d'utilisateur et un mot de passe",
+                )
+                .changed();
+            if draft.auth_enabled {
+                changed |= text_field(ui, "Nom d'utilisateur", &mut draft.username, false);
+                changed |= secret_field(ui, "Mot de passe", &mut draft.password, show_secret);
+            }
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.button("Détecter").clicked() {
+                    detect_clicked = true;
+                }
+                if ui.button("Tester la connexion").clicked() {
+                    test_clicked = true;
+                }
+            });
+            test_ui(ui, &test);
+        });
+        if changed {
+            self.test = TestState::Idle;
+        }
+        if detect_clicked {
+            self.redetect();
+        }
+        if test_clicked {
+            self.test = TestState::Running;
+            actions.push(Action::TestConnection(
+                self.draft.connection.client_config(),
+            ));
+        }
+        ui.add_space(12.0);
+        ui.horizontal(|ui| {
+            if ui.button("Retour").clicked() {
+                self.wizard_step = WizardStep::Welcome;
+            }
+            let can_continue = matches!(self.test, TestState::Ok(_));
+            if ui
+                .add_enabled(
+                    can_continue,
+                    egui::Button::new(RichText::new("Suivant").color(Color32::WHITE).strong())
+                        .fill(accent)
+                        .corner_radius(theme::CARD_RADIUS)
+                        .min_size(egui::vec2(120.0, 34.0)),
+                )
+                .clicked()
+            {
+                self.wizard_step = WizardStep::Launcher;
+            }
+            if !can_continue {
+                ui.label(RichText::new("Teste d'abord la connexion.").weak());
+            }
+        });
+    }
+
+    fn wizard_launcher(&mut self, ui: &mut egui::Ui, accent: Color32, actions: &mut Vec<Action>) {
+        let (find, start) = launcher_cards_ui(ui, &mut self.draft);
+        if find {
+            find_binary_into(&mut self.draft, &mut self.notice);
+        }
+        if start {
+            start_syncthing(&self.draft.connection, actions, &mut self.notice);
+        }
+        ui.add_space(12.0);
+        ui.horizontal(|ui| {
+            if ui.button("Retour").clicked() {
+                self.wizard_step = WizardStep::Connection;
+            }
+            if theme::primary_button(ui, "Suivant", accent).clicked() {
+                self.wizard_step = WizardStep::Finish;
+            }
+        });
+    }
+
+    fn wizard_finish(&mut self, ui: &mut egui::Ui, accent: Color32) {
+        let draft = &self.draft;
+        let key_state = if draft.connection.api_key.is_empty() {
+            "non renseignée".to_string()
+        } else {
+            format!("{} caractères", draft.connection.api_key.chars().count())
+        };
+        let launcher_state = if draft.connection.launch_syncthing {
+            match draft.connection.syncthing_binary.trim() {
+                "" => "oui (binaire détecté automatiquement)".to_string(),
+                path => format!("oui ({path})"),
+            }
+        } else {
+            "non".to_string()
+        };
+        let mut finish = false;
+        theme::card(ui, |ui| {
+            ui.heading("Prêt");
+            ui.label("Vérifie les réglages avant de terminer.");
+            ui.add_space(6.0);
+            ui.label(format!("Adresse : {}", draft.connection.url));
+            ui.label(format!("Clé API : {key_state}"));
+            ui.label(format!("Syncthing intégré : {launcher_state}"));
+            ui.label(format!(
+                "Démarrage à l'ouverture de session : {}",
+                if draft.autostart { "oui" } else { "non" }
+            ));
+            ui.label(format!(
+                "Démarrer réduit : {}",
+                if draft.start_minimized { "oui" } else { "non" }
+            ));
+            ui.add_space(12.0);
+            if theme::primary_button(ui, "Terminer", accent).clicked() {
+                finish = true;
+            }
+        });
+        if finish {
+            self.finish_wizard();
+        } else if ui.button("Retour").clicked() {
+            self.wizard_step = WizardStep::Launcher;
+        }
+    }
+
+    // --- drawing: settings ----------------------------------------------
+
+    fn settings_ui(&mut self, ui: &mut egui::Ui, accent: Color32, actions: &mut Vec<Action>) {
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                match self.section {
+                    SettingsSection::Connection => self.connection_settings_ui(ui, actions),
+                    SettingsSection::Launcher => {
+                        let (find, start) = launcher_cards_ui(ui, &mut self.settings);
+                        if find {
+                            find_binary_into(&mut self.settings, &mut self.notice);
+                        }
+                        if start {
+                            start_syncthing(&self.settings.connection, actions, &mut self.notice);
+                        }
+                    }
+                    SettingsSection::Appearance => self.appearance_settings_ui(ui),
+                    SettingsSection::Notifications => self.notifications_settings_ui(ui),
+                }
+                ui.add_space(12.0);
+                if theme::primary_button(ui, "Enregistrer", accent).clicked() {
+                    self.save_settings();
+                }
+                self.notice_ui(ui);
+            });
+    }
+
+    fn connection_settings_ui(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+        let draft = &mut self.settings.connection;
+        let show_secret = &mut self.show_secret;
+        let test = self.test.clone();
+        let mut changed = false;
+        let mut test_clicked = false;
+        theme::card(ui, |ui| {
+            ui.heading("Connexion");
+            ui.add_space(4.0);
+            changed |= text_field(ui, "Adresse du GUI", &mut draft.url, false);
+            changed |= secret_field(ui, "Clé API", &mut draft.api_key, show_secret);
+            changed |= ui
+                .checkbox(
+                    &mut draft.auth_enabled,
+                    "Utiliser un nom d'utilisateur et un mot de passe",
+                )
+                .changed();
+            if draft.auth_enabled {
+                changed |= text_field(ui, "Nom d'utilisateur", &mut draft.username, false);
+                changed |= secret_field(ui, "Mot de passe", &mut draft.password, show_secret);
+            }
+            ui.add_space(8.0);
+            if ui.button("Tester la connexion").clicked() {
+                test_clicked = true;
+            }
+            test_ui(ui, &test);
+        });
+        if changed {
+            self.test = TestState::Idle;
+        }
+        if test_clicked {
+            self.test = TestState::Running;
+            actions.push(Action::TestConnection(
+                self.settings.connection.client_config(),
+            ));
+        }
+    }
+
+    fn appearance_settings_ui(&mut self, ui: &mut egui::Ui) {
+        let dark = ui.visuals().dark_mode;
+        let settings = &mut self.settings;
+        theme::card(ui, |ui| {
+            ui.heading("Interface");
+            ui.add_space(4.0);
+            ui.label("Thème");
+            ui.radio_value(&mut settings.theme, ThemeMode::System, "Système");
+            ui.radio_value(&mut settings.theme, ThemeMode::Light, "Clair");
+            ui.radio_value(&mut settings.theme, ThemeMode::Dark, "Sombre");
+            ui.add_space(8.0);
+            ui.separator();
+            ui.add_space(4.0);
+            ui.label("Couleur d'accentuation (#rrggbb, vide = couleur par défaut)");
+            ui.horizontal(|ui| {
+                let edit = egui::TextEdit::singleline(&mut settings.accent).desired_width(120.0);
+                ui.add(edit);
+                swatch(ui, theme::accent_color(&settings.accent, dark));
+                if ui.button("Par défaut").clicked() {
+                    settings.accent.clear();
+                }
+                if !settings.accent.trim().is_empty() && theme::parse_hex(&settings.accent).is_none()
+                {
+                    ui.label(RichText::new("Format attendu : #5b5bd6").color(theme::ERROR));
+                }
+            });
+        });
+    }
+
+    fn notifications_settings_ui(&mut self, ui: &mut egui::Ui) {
+        let notifications = &mut self.settings.notifications;
+        theme::card(ui, |ui| {
+            ui.heading("Notifications");
+            ui.add_space(4.0);
+            ui.checkbox(
+                &mut notifications.connected_disconnected,
+                "Connexion et déconnexion de Syncthing",
+            );
+            ui.checkbox(
+                &mut notifications.local_sync_complete,
+                "Synchronisation locale terminée",
+            );
+            ui.checkbox(
+                &mut notifications.remote_sync_complete,
+                "Synchronisation distante terminée",
+            );
+            ui.checkbox(&mut notifications.new_device, "Nouvel appareil");
+            ui.checkbox(&mut notifications.new_folder, "Nouveau dossier partagé");
+            ui.checkbox(&mut notifications.syncthing_errors, "Erreurs de Syncthing");
+            ui.checkbox(
+                &mut notifications.syncthing_process_error,
+                "Problème du lanceur Syncthing",
+            );
+        });
+    }
+
+    fn notice_ui(&self, ui: &mut egui::Ui) {
+        if let Some((text, ok)) = &self.notice {
+            ui.add_space(6.0);
+            let color = if *ok { theme::SECONDARY } else { theme::ERROR };
+            ui.label(RichText::new(text).color(color));
+        }
+    }
+}
+
+// --- shared widgets ------------------------------------------------------
+
+fn nav_button(ui: &mut egui::Ui, selected: bool, label: &str, accent: Color32) -> egui::Response {
+    let text = if selected {
+        RichText::new(label).color(Color32::WHITE).strong()
+    } else {
+        RichText::new(label)
+    };
+    let fill = if selected { accent } else { Color32::TRANSPARENT };
+    ui.add_sized(
+        [ui.available_width(), 36.0],
+        egui::Button::new(text).fill(fill).corner_radius(theme::CARD_RADIUS),
+    )
+}
+
+fn text_field(ui: &mut egui::Ui, label: &str, value: &mut String, password: bool) -> bool {
+    ui.label(label);
+    let edit = egui::TextEdit::singleline(value).desired_width(f32::INFINITY);
+    let edit = if password { edit.password(true) } else { edit };
+    ui.add(edit).changed()
+}
+
+fn secret_field(ui: &mut egui::Ui, label: &str, value: &mut String, show: &mut bool) -> bool {
+    let changed = text_field(ui, label, value, !*show);
+    ui.checkbox(show, "Afficher");
+    changed
+}
+
+fn swatch(ui: &mut egui::Ui, color: Color32) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::hover());
+    ui.painter()
+        .rect_filled(rect, egui::CornerRadius::same(6), color);
+}
+
+fn test_ui(ui: &mut egui::Ui, test: &TestState) {
+    match test {
+        TestState::Idle => {}
+        TestState::Running => {
+            ui.horizontal(|ui| {
+                ui.add(egui::Spinner::new());
+                ui.label("Test de la connexion…");
+            });
+        }
+        TestState::Ok(message) => {
+            ui.label(RichText::new(message).color(theme::SECONDARY));
+        }
+        TestState::Failed(message) => {
+            ui.label(RichText::new(message).color(theme::ERROR));
+        }
+    }
+}
+
+/// Cards of the "Syncthing intégré" and "Démarrage" parts. Returns whether
+/// "Chercher" or "Démarrer Syncthing maintenant" was clicked.
+fn launcher_cards_ui(ui: &mut egui::Ui, settings: &mut AppSettings) -> (bool, bool) {
+    let connection = &mut settings.connection;
+    let mut find = false;
+    let mut start = false;
+    theme::card(ui, |ui| {
+        ui.heading("Syncthing intégré");
+        ui.label(
+            "Syncthing Tray peut démarrer Syncthing avec l'application. \
+             Sinon, Syncthing doit déjà tourner.",
+        );
+        ui.checkbox(
+            &mut connection.launch_syncthing,
+            "Lancer Syncthing avec l'application",
+        );
+        if connection.launch_syncthing {
+            text_field(
+                ui,
+                "Binaire Syncthing (vide = recherche automatique)",
+                &mut connection.syncthing_binary,
+                false,
+            );
+            if ui.button("Chercher le binaire").clicked() {
+                find = true;
+            }
+            text_field(
+                ui,
+                "Arguments ajoutés à « serve --no-browser »",
+                &mut connection.syncthing_args,
+                false,
+            );
+            text_field(
+                ui,
+                "Dossier de données (STHOMEDIR, vide = valeur par défaut)",
+                &mut connection.syncthing_home,
+                false,
+            );
+            ui.add_space(4.0);
+            if ui.button("Démarrer Syncthing maintenant").clicked() {
+                start = true;
+            }
+        }
+    });
+    ui.add_space(4.0);
+    theme::card(ui, |ui| {
+        ui.heading("Démarrage");
+        ui.checkbox(
+            &mut settings.autostart,
+            "Démarrer à l'ouverture de session",
+        );
+        ui.checkbox(
+            &mut settings.start_minimized,
+            "Démarrer réduit dans la zone de notification",
+        );
+    });
+    (find, start)
+}
+
+fn find_binary_into(settings: &mut AppSettings, notice: &mut Option<(String, bool)>) {
+    match launcher::find_binary() {
+        Some(binary) => {
+            settings.connection.syncthing_binary = binary.display().to_string();
+            *notice = Some((format!("Binaire trouvé : {}", binary.display()), true));
+        }
+        None => {
+            *notice = Some((
+                "Aucun binaire syncthing trouvé. Indique son chemin à la main.".to_string(),
+                false,
+            ));
+        }
+    }
+}
+
+fn launch_action(connection: &ConnectionSettings) -> Result<Action, String> {
+    let program = if connection.syncthing_binary.trim().is_empty() {
+        launcher::find_binary()
+            .ok_or_else(|| "Binaire Syncthing introuvable. Indique son chemin.".to_string())?
+    } else {
+        PathBuf::from(connection.syncthing_binary.trim())
+    };
+    if !program.is_file() {
+        return Err(format!("Le binaire « {} » n'existe pas.", program.display()));
+    }
+    let mut args = launcher::default_args();
+    args.extend(launcher::split_args(&connection.syncthing_args));
+    let home = Some(connection.syncthing_home.trim())
+        .filter(|home| !home.is_empty())
+        .map(PathBuf::from);
+    Ok(Action::LaunchSyncthing {
+        program,
+        args,
+        home,
+    })
+}
+
+fn start_syncthing(
+    connection: &ConnectionSettings,
+    actions: &mut Vec<Action>,
+    notice: &mut Option<(String, bool)>,
+) {
+    match launch_action(connection) {
+        Ok(action) => {
+            actions.push(action);
+            *notice = Some(("Démarrage de Syncthing…".to_string(), true));
+        }
+        Err(message) => *notice = Some((message, false)),
+    }
+}
+
+fn success_message(info: &ConnectionInfo) -> String {
+    let version: String = info
+        .version
+        .split_whitespace()
+        .take(2)
+        .collect::<Vec<_>>()
+        .join(" ");
+    let version = if version.is_empty() {
+        "Syncthing".to_string()
+    } else {
+        version
+    };
+    let id: String = info.my_id.chars().take(7).collect();
+    if id.is_empty() {
+        format!("Connexion réussie : {version}.")
+    } else {
+        format!("Connexion réussie : {version} — appareil {id}…")
+    }
+}
+
+/// Applies or removes the autostart entry for this executable.
+pub fn apply_autostart(exe: &Path, enabled: bool) -> st_core::Result<()> {
+    if enabled {
+        autostart::enable(APP_DIR, APP_NAME, exe)
+    } else {
+        autostart::disable(APP_DIR, APP_NAME)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("st-ui-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn first_run_shows_wizard_and_completion_saves_settings() {
+        let dir = temp_dir("app");
+        let path = dir.join("settings.toml");
+        let exe = dir.join("st-desktop");
+
+        let mut app = StApp::new(path.clone(), exe.clone());
+        assert_eq!(app.screen(), Screen::Wizard);
+
+        app.detect_and_continue();
+        app.draft.connection.url = "http://192.168.1.10:8384".to_string();
+        app.draft.connection.api_key = "cle-secrete".to_string();
+        app.draft.connection.launch_syncthing = true;
+        app.finish_wizard();
+
+        assert_eq!(app.screen(), Screen::Settings);
+        assert_eq!(app.notice.as_ref().unwrap().0, "Réglages enregistrés.");
+        let loaded = AppSettings::load(&path);
+        assert!(loaded.wizard_completed);
+        assert_eq!(loaded.connection.url, "http://192.168.1.10:8384");
+        assert_eq!(loaded.connection.api_key, "cle-secrete");
+        assert!(loaded.connection.launch_syncthing);
+
+        // Next start goes straight to the settings screen.
+        let app = StApp::new(path.clone(), exe);
+        assert_eq!(app.screen(), Screen::Settings);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn connection_test_message_and_wizard_restart() {
+        let dir = temp_dir("app2");
+        let mut app = StApp::new(dir.join("settings.toml"), dir.join("st-desktop"));
+        app.handle(Message::ConnectionTested(Ok(ConnectionInfo {
+            url: "http://localhost:8384".to_string(),
+            flavor: st_core::ApiFlavor::V2,
+            my_id: "AAAA-BBBB-CCCC-DDDD".to_string(),
+            version: "syncthing v2.0.3 \"Gold Grasshopper\" (go1.23)".to_string(),
+        })));
+        assert_eq!(
+            app.test,
+            TestState::Ok("Connexion réussie : syncthing v2.0.3 — appareil AAAA-BB…".to_string())
+        );
+
+        app.handle(Message::ConnectionTested(Err(
+            "Clé API refusée.".to_string()
+        )));
+        assert_eq!(app.test, TestState::Failed("Clé API refusée.".to_string()));
+
+        app.handle(Message::LauncherStarted(Err("introuvable".to_string())));
+        assert!(app.notice.as_ref().unwrap().0.contains("introuvable"));
+
+        app.restart_wizard();
+        assert_eq!(app.screen(), Screen::Wizard);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn launch_action_checks_the_binary() {
+        let dir = temp_dir("launch");
+        let mut connection = ConnectionSettings {
+            syncthing_binary: dir.join("absent").display().to_string(),
+            ..Default::default()
+        };
+        let err = launch_action(&connection).unwrap_err();
+        assert!(err.contains("n'existe pas"));
+
+        let binary = dir.join("syncthing");
+        std::fs::write(&binary, b"#!/bin/sh\n").unwrap();
+        connection.syncthing_binary = binary.display().to_string();
+        connection.syncthing_args = "serve --gui-address \"127.0.0.1:8384\"".to_string();
+        connection.syncthing_home = format!(" {}", dir.display());
+        match launch_action(&connection).unwrap() {
+            Action::LaunchSyncthing {
+                program,
+                args,
+                home,
+            } => {
+                assert_eq!(program, binary);
+                assert_eq!(
+                    args,
+                    vec![
+                        "serve".to_string(),
+                        "--no-browser".to_string(),
+                        "serve".to_string(),
+                        "--gui-address".to_string(),
+                        "127.0.0.1:8384".to_string()
+                    ]
+                );
+                assert_eq!(home, Some(dir.clone()));
+            }
+            other => panic!("unexpected action: {other:?}"),
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

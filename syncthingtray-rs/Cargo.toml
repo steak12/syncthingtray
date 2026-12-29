@@ -1,0 +1,17 @@
+[workspace]
+resolver = "2"
+members = ["crates/st-core", "crates/st-ui", "crates/st-desktop"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "GPL-2.0-or-later"
+authors = ["Syncthing Tray Rust contributors"]
+repository = "https://github.com/steak12/syncthingtray"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
