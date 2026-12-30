@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use reqwest::{Client, Method};
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 use crate::error::{Error, Result};
@@ -136,6 +136,8 @@ pub struct SystemErrorsResponse {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct SystemLogResponse {
+    /// Syncthing v2 sends `null` when no line was recorded yet.
+    #[serde(deserialize_with = "deserialize_null_default")]
     pub messages: Vec<LogEntry>,
 }
 
@@ -144,9 +146,48 @@ pub struct SystemLogResponse {
 pub struct LogEntry {
     pub when: String,
     pub message: String,
+    /// Syncthing v1 sends a number (0 debug, 1 info, 2 warn, 3 error);
+    /// Syncthing v2 sends a slog level string such as `INFO` or `WARN`.
+    #[serde(deserialize_with = "deserialize_log_level")]
     pub level: i32,
     #[serde(rename = "loggerName")]
     pub logger_name: String,
+}
+
+/// Accepts `null` as the default value (used for empty log responses).
+fn deserialize_null_default<'de, D, T>(deserializer: D) -> std::result::Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+fn deserialize_log_level<'de, D>(deserializer: D) -> std::result::Result<i32, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(match Value::deserialize(deserializer)? {
+        Value::Number(number) => number.as_i64().unwrap_or(1) as i32,
+        Value::String(text) => parse_log_level(&text),
+        _ => 1,
+    })
+}
+
+/// Maps a Syncthing v2 log level string to the numeric v1 scale.
+fn parse_log_level(text: &str) -> i32 {
+    let upper = text.trim().to_ascii_uppercase();
+    if upper.starts_with("DEBUG") {
+        0
+    } else if upper.starts_with("INFO") {
+        1
+    } else if upper.starts_with("WARN") {
+        2
+    } else if upper.starts_with("ERROR") {
+        3
+    } else {
+        text.trim().parse().unwrap_or(1)
+    }
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -720,5 +761,34 @@ impl SyncthingClient {
             url,
             message: err.to_string(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn log_level_accepts_v1_numbers_and_v2_strings() {
+        let response: SystemLogResponse = serde_json::from_value(json!({
+            "messages": [
+                {"when": "2026-12-30T18:00:00Z", "message": "a", "level": 1, "loggerName": "main"},
+                {"when": "2026-12-30T18:00:01Z", "message": "b", "level": "WARN"},
+                {"when": "2026-12-30T18:00:02Z", "message": "c", "level": "ERROR+2"},
+                {"when": "2026-12-30T18:00:03Z", "message": "d", "level": "DEBUG"}
+            ]
+        }))
+        .unwrap();
+        assert_eq!(response.messages.len(), 4);
+        assert_eq!(response.messages[0].level, 1);
+        assert_eq!(response.messages[0].logger_name, "main");
+        assert_eq!(response.messages[1].level, 2);
+        assert_eq!(response.messages[2].level, 3);
+        assert_eq!(response.messages[3].level, 0);
+
+        // Syncthing v2 sends null when no line is available yet.
+        let empty: SystemLogResponse = serde_json::from_value(json!({"messages": null})).unwrap();
+        assert!(empty.messages.is_empty());
     }
 }

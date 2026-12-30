@@ -65,16 +65,17 @@ The `st-android` crate is added in step 5.
   - summary bar at the top: connection state, completion, folders, connected
     devices, traffic and needed bytes; the connection error with "Réessayer"
     when offline;
-  - sidebar: overview, folders, devices, traffic, journal and settings;
+  - sidebar: overview, folders, devices, journal and settings;
   - overview: quick actions (scan all, pause/resume all, refresh, web GUI),
-    errors with "Effacer les erreurs", compact folders and devices, traffic,
-    downloads and recent changes;
+    errors with "Effacer les erreurs", compact folders and devices, a compact
+    traffic line (rates and totals), downloads and recent changes;
   - folders: status, progress, sizes, last scan, last file, shared devices,
     remote completions, item errors, and actions (scan, pause/resume, open the
     folder in the file manager);
   - devices: status, connection, version, traffic, completion and pause/resume;
-  - traffic: rates, totals, per-device traffic and downloads in progress;
-  - journal: Syncthing log with levels and a refresh button;
+  - journal: Syncthing log with levels and a refresh button. It reads both
+    the numeric levels of Syncthing v1 and the text levels of Syncthing v2
+    (`INFO`, `WARN`, ...), and null answers are shown as an empty log;
   - settings page made of stacked cards with label / control rows: connection
     (HTTP/HTTPS checkbox), built-in Syncthing, startup, interface (theme,
     accent swatches), notifications and the button to restart the wizard. The

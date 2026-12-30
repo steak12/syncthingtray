@@ -59,7 +59,6 @@ enum Page {
     Overview,
     Folders,
     Devices,
-    Traffic,
     Journal,
     Settings,
 }
@@ -285,7 +284,6 @@ impl StApp {
             Page::Overview => dashboard::overview_ui(ui, self.session.as_deref(), accent, actions),
             Page::Folders => dashboard::folders_ui(ui, self.session.as_deref(), accent, actions),
             Page::Devices => dashboard::devices_ui(ui, self.session.as_deref(), accent, actions),
-            Page::Traffic => dashboard::traffic_ui(ui, self.session.as_deref(), accent),
             Page::Journal => dashboard::journal_ui(
                 ui,
                 self.session.as_deref(),
@@ -419,7 +417,6 @@ impl StApp {
             (Page::Overview, "Vue d'ensemble"),
             (Page::Folders, "Dossiers"),
             (Page::Devices, "Appareils"),
-            (Page::Traffic, "Trafic"),
             (Page::Journal, "Journal"),
             (Page::Settings, "Réglages"),
         ] {
@@ -1477,7 +1474,6 @@ mod tests {
             Page::Overview,
             Page::Folders,
             Page::Devices,
-            Page::Traffic,
             Page::Journal,
             Page::Settings,
         ] {
@@ -1491,7 +1487,7 @@ mod tests {
         offline.error = Some("Impossible de joindre Syncthing".to_string());
         offline.dirs.clear();
         app.handle(Message::Session(SessionUpdate::Snapshot(Box::new(offline))));
-        for page in [Page::Overview, Page::Folders, Page::Devices, Page::Traffic, Page::Journal] {
+        for page in [Page::Overview, Page::Folders, Page::Devices, Page::Journal] {
             app.page = page;
             draw_frame(&mut app);
         }

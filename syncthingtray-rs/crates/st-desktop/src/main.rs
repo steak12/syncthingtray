@@ -2,7 +2,7 @@
 //! and actions.
 //!
 //! The window draws the main interface (summary bar, overview, folders,
-//! devices, traffic, journal, settings) and the first-run wizard. The
+//! devices, journal, settings) and the first-run wizard. The
 //! background session runs on a Tokio task and talks to Syncthing.
 
 use tokio::sync::mpsc;

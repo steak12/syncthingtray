@@ -735,12 +735,13 @@ mod tests {
             .respond_with(ResponseTemplate::new(200))
             .mount(&server)
             .await;
+        // Syncthing v2 sends the log level as text (slog).
         Mock::given(method("GET"))
             .and(path("/system/log"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "messages": [{
                     "when": "2026-01-01T10:00:00Z", "message": "bonjour",
-                    "level": 1, "loggerName": "main"
+                    "level": "INFO"
                 }]
             })))
             .mount(&server)
@@ -899,6 +900,8 @@ mod tests {
         };
         assert_eq!(log.len(), 1);
         assert_eq!(log[0].message, "bonjour");
+        assert_eq!(log[0].level, 1);
+        assert!(log[0].logger_name.is_empty());
 
         // Closing the command channel stops the session.
         drop(cmd_tx);

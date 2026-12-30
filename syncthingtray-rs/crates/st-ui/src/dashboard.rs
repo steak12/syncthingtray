@@ -1,5 +1,5 @@
 //! Drawing of the main desktop interface: summary bar, quick actions and the
-//! pages (overview, folders, devices, traffic, journal).
+//! pages (overview, folders, devices, journal).
 
 use chrono::{DateTime, Utc};
 use egui::{Color32, CornerRadius, Frame, Margin, RichText};
@@ -752,90 +752,34 @@ fn device_card(
 }
 
 // ---------------------------------------------------------------------------
-// Traffic page
+// Traffic summary (merged into the overview)
 // ---------------------------------------------------------------------------
 
-pub fn traffic_ui(
-    ui: &mut egui::Ui,
-    snapshot: Option<&SessionSnapshot>,
-    accent: Color32,
-) {
-    page_title(ui, "Trafic", "Débits et téléchargements en cours.");
-    let Some(snapshot) = snapshot else {
-        ui.label(RichText::new("En attente de Syncthing…").weak());
-        return;
-    };
-    if !snapshot.connected {
-        ui.label(RichText::new("Syncthing n'est pas connecté.").weak());
-        return;
-    }
-    traffic_card(ui, snapshot, accent);
-    ui.add_space(CARD_GAP);
-    downloads_card(ui, snapshot, accent);
-    ui.add_space(CARD_GAP);
-    theme::card(ui, |ui| {
-        section_title(ui, "Trafic par appareil");
-        ui.add_space(6.0);
-        for dev in snapshot
-            .devs
-            .iter()
-            .filter(|dev| dev.status != DevStatus::ThisDevice)
-        {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(dev.display_name()).strong());
-                ui.label(RichText::new(dev_status_label(dev)).weak().size(12.5));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(format!(
-                        "↓ {}  ↑ {}",
-                        format_size(dev.total_incoming_traffic),
-                        format_size(dev.total_outgoing_traffic)
-                    ));
-                });
-            });
-        }
-        if snapshot
-            .devs
-            .iter()
-            .all(|dev| dev.status == DevStatus::ThisDevice)
-        {
-            ui.label(RichText::new("Aucun appareil distant configuré.").weak());
-        }
-    });
-}
-
+/// Compact traffic line of the overview: current rates and totals on one row.
+/// The per-device traffic table is not shown anymore.
 fn traffic_card(ui: &mut egui::Ui, snapshot: &SessionSnapshot, accent: Color32) {
     theme::card(ui, |ui| {
-        section_title(ui, "Trafic");
-        ui.add_space(8.0);
         ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(28.0, 8.0);
-            kpi(
-                ui,
-                "Débit entrant",
-                format_rate(snapshot.incoming_rate_bps),
-                accent,
-                150.0,
+            ui.spacing_mut().item_spacing = egui::vec2(18.0, 6.0);
+            section_title(ui, "Trafic");
+            ui.label(
+                RichText::new(format!(
+                    "↓ {}   ↑ {}",
+                    format_rate(snapshot.incoming_rate_bps),
+                    format_rate(snapshot.outgoing_rate_bps)
+                ))
+                .size(15.5)
+                .color(accent)
+                .strong(),
             );
-            kpi(
-                ui,
-                "Débit sortant",
-                format_rate(snapshot.outgoing_rate_bps),
-                accent,
-                150.0,
-            );
-            kpi(
-                ui,
-                "Total reçu",
-                format_size(snapshot.total_incoming_bytes),
-                accent,
-                150.0,
-            );
-            kpi(
-                ui,
-                "Total envoyé",
-                format_size(snapshot.total_outgoing_bytes),
-                accent,
-                150.0,
+            ui.label(
+                RichText::new(format!(
+                    "Reçu {} · Envoyé {}",
+                    format_size(snapshot.total_incoming_bytes),
+                    format_size(snapshot.total_outgoing_bytes)
+                ))
+                .size(12.5)
+                .weak(),
             );
         });
     });
