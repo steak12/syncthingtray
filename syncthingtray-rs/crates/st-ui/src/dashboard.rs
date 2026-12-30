@@ -2,6 +2,7 @@
 //! pages (overview, folders, devices, journal).
 
 use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
 use egui::{Color32, CornerRadius, Frame, Margin, RichText};
@@ -71,12 +72,12 @@ impl FolderEditor {
         }
     }
 
-    fn draft(&self) -> FolderDraft {
+    fn draft(&self, path: String) -> FolderDraft {
         FolderDraft {
             original_id: self.original_id.clone(),
             id: self.id.trim().to_string(),
             label: self.label.trim().to_string(),
-            path: self.path.trim().to_string(),
+            path,
             dir_type: self.dir_type.api_value().to_string(),
             shared_devices: self.shared_devices.iter().cloned().collect(),
         }
@@ -393,8 +394,6 @@ pub fn overview_ui(
             ui.add_space(4.0);
         }
     });
-    ui.add_space(CARD_GAP);
-    traffic_card(ui, snapshot, accent);
     if !active_downloads(snapshot).is_empty() {
         ui.add_space(CARD_GAP);
         downloads_card(ui, snapshot, accent);
@@ -687,23 +686,17 @@ pub fn folders_ui(
         ui.label(RichText::new("Syncthing n'est pas connecté.").weak());
         return;
     }
-    if mgmt.folder_editor.is_some() {
-        folder_editor_ui(ui, snapshot, accent, actions, mgmt);
-        ui.add_space(CARD_GAP);
-    }
     if snapshot.dirs.is_empty() {
-        if mgmt.folder_editor.is_none() {
-            theme::card(ui, |ui| {
-                section_title(ui, "Aucun dossier");
-                ui.add_space(4.0);
-                ui.label(
-                    RichText::new(
-                        "Aucun dossier configuré dans Syncthing. Utilise « Ajouter un dossier ».",
-                    )
-                    .weak(),
-                );
-            });
-        }
+        theme::card(ui, |ui| {
+            section_title(ui, "Aucun dossier");
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(
+                    "Aucun dossier configuré dans Syncthing. Utilise « Ajouter un dossier ».",
+                )
+                .weak(),
+            );
+        });
         return;
     }
     for dir in &snapshot.dirs {
@@ -902,23 +895,17 @@ pub fn devices_ui(
         ui.label(RichText::new("Syncthing n'est pas connecté.").weak());
         return;
     }
-    if mgmt.device_editor.is_some() {
-        device_editor_ui(ui, snapshot, accent, actions, mgmt);
-        ui.add_space(CARD_GAP);
-    }
     if snapshot.devs.is_empty() {
-        if mgmt.device_editor.is_none() {
-            theme::card(ui, |ui| {
-                section_title(ui, "Aucun appareil");
-                ui.add_space(4.0);
-                ui.label(
-                    RichText::new(
-                        "Aucun appareil configuré dans Syncthing. Utilise « Ajouter un appareil ».",
-                    )
-                    .weak(),
-                );
-            });
-        }
+        theme::card(ui, |ui| {
+            section_title(ui, "Aucun appareil");
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(
+                    "Aucun appareil configuré dans Syncthing. Utilise « Ajouter un appareil ».",
+                )
+                .weak(),
+            );
+        });
         return;
     }
     for dev in &snapshot.devs {
@@ -1068,23 +1055,106 @@ fn dir_type_label(dir_type: DirType) -> &'static str {
     }
 }
 
+/// Draws the open folder or device editor as a modal window over the main
+/// interface. The rest of the window is darkened and cannot be used until the
+/// user saves, cancels or deletes.
+pub fn editors_ui(
+    ctx: &egui::Context,
+    snapshot: Option<&SessionSnapshot>,
+    accent: Color32,
+    actions: &mut Vec<Action>,
+    mgmt: &mut Management,
+) {
+    let Some(snapshot) = snapshot else {
+        return;
+    };
+    if !snapshot.connected {
+        return;
+    }
+    if mgmt.folder_editor.is_some() {
+        folder_editor_ui(ctx, snapshot, accent, actions, mgmt);
+    } else if mgmt.device_editor.is_some() {
+        device_editor_ui(ctx, snapshot, accent, actions, mgmt);
+    }
+}
+
+/// Frame and backdrop shared by the folder and device editors.
+fn editor_modal(ctx: &egui::Context, id: &str, accent: Color32, add_contents: impl FnOnce(&mut egui::Ui)) {
+    let frame = egui::Frame::popup(&ctx.global_style())
+        .inner_margin(egui::Margin::same(22))
+        .stroke(egui::Stroke::new(1.0, accent.gamma_multiply(0.45)));
+    egui::Modal::new(egui::Id::unique(id))
+        .backdrop_color(Color32::from_black_alpha(160))
+        .frame(frame)
+        .show(ctx, |ui| {
+            ui.set_width(560.0);
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, true])
+                .max_height(ctx.content_rect().height() - 120.0)
+                .show(ui, add_contents);
+        });
+}
+
+/// Turns the typed folder path into the full path sent to Syncthing.
+///
+/// A leading `~` is replaced by the home directory of the user. A relative
+/// path is refused: Syncthing would create it inside its own working
+/// directory, which is not where the user expects it.
+pub fn resolve_folder_path(input: &str, home: Option<&Path>) -> Result<String, String> {
+    let path = input.trim().trim_matches('"');
+    if path.is_empty() {
+        return Err("Le chemin du dossier est obligatoire.".to_string());
+    }
+    let expanded: PathBuf = if path == "~" || path.starts_with("~/") || path.starts_with("~\\") {
+        let Some(home) = home else {
+            return Err(
+                "Impossible de trouver ton dossier personnel pour remplacer « ~ ».".to_string(),
+            );
+        };
+        let rest = path[1..].trim_start_matches(['/', '\\']);
+        if rest.is_empty() {
+            home.to_path_buf()
+        } else {
+            home.join(rest)
+        }
+    } else if path.starts_with('~') {
+        return Err(
+            "« ~ » ne peut remplacer que le début du chemin, par exemple ~/Sync/Documents."
+                .to_string(),
+        );
+    } else {
+        PathBuf::from(path)
+    };
+    if !expanded.is_absolute() {
+        return Err(
+            "Indique un chemin complet, par exemple C:\\Users\\moi\\Documents ou ~/Sync/Documents."
+                .to_string(),
+        );
+    }
+    Ok(expanded.display().to_string())
+}
+
 /// Checks the folder editor before a request is sent.
-fn folder_editor_error(editor: &FolderEditor, snapshot: &SessionSnapshot) -> Option<&'static str> {
+fn folder_editor_error(
+    editor: &FolderEditor,
+    snapshot: &SessionSnapshot,
+    home: Option<&Path>,
+) -> Option<String> {
     let id = editor.id.trim();
     if id.is_empty() {
-        return Some("L'identifiant du dossier est obligatoire.");
+        return Some("L'identifiant du dossier est obligatoire.".to_string());
     }
     if editor.path.trim().is_empty() {
-        return Some("Le chemin du dossier est obligatoire.");
+        return Some("Le chemin du dossier est obligatoire.".to_string());
     }
     if editor.original_id.is_none() && snapshot.dirs.iter().any(|dir| dir.id == id) {
-        return Some("Un dossier avec cet identifiant existe déjà.");
+        return Some("Un dossier avec cet identifiant existe déjà.".to_string());
     }
-    None
+    resolve_folder_path(&editor.path, home).err()
 }
 
 fn folder_editor_ui(
-    ui: &mut egui::Ui,
+    ctx: &egui::Context,
     snapshot: &SessionSnapshot,
     accent: Color32,
     actions: &mut Vec<Action>,
@@ -1093,13 +1163,14 @@ fn folder_editor_ui(
     let Some(editor) = mgmt.folder_editor.as_mut() else {
         return;
     };
+    let home = st_core::settings::home_dir();
     let editing = editor.original_id.is_some();
     let mut save = false;
     let mut close = false;
     let mut confirm_delete = false;
     let mut cancel_delete = false;
     let mut delete = false;
-    theme::card(ui, |ui| {
+    editor_modal(ctx, "folder_editor", accent, |ui| {
         section_title(
             ui,
             if editing {
@@ -1128,7 +1199,10 @@ fn folder_editor_ui(
         form_text(ui, "Nom affiché", &mut editor.label);
         hint(ui, "Vide = l'identifiant est affiché.");
         form_text(ui, "Chemin", &mut editor.path);
-        hint(ui, "Dossier sur cet appareil, par exemple C:\\Users\\moi\\Documents.");
+        hint(
+            ui,
+            "Chemin complet sur cet appareil, par exemple C:\\Users\\moi\\Documents. Le caractère ~ remplace ton dossier personnel (~/Sync/Documents).",
+        );
         form_row(ui, "Type", |ui| {
             egui::ComboBox::from_id_salt("folder_editor_type")
                 .selected_text(dir_type_label(editor.dir_type))
@@ -1248,12 +1322,14 @@ fn folder_editor_ui(
         editor.confirm_delete = true;
     }
     if save {
-        match folder_editor_error(editor, snapshot) {
-            Some(message) => editor.error = Some(message.to_string()),
+        match folder_editor_error(editor, snapshot, home.as_deref()) {
+            Some(message) => editor.error = Some(message),
             None => {
+                let path = resolve_folder_path(&editor.path, home.as_deref()).unwrap_or_default();
                 editor.error = None;
                 editor.saving = true;
-                actions.push(Action::Session(Command::SaveFolder(editor.draft())));
+                editor.path = path.clone();
+                actions.push(Action::Session(Command::SaveFolder(editor.draft(path))));
             }
         }
     }
@@ -1284,7 +1360,7 @@ fn device_editor_error(editor: &DeviceEditor, snapshot: &SessionSnapshot) -> Opt
 }
 
 fn device_editor_ui(
-    ui: &mut egui::Ui,
+    ctx: &egui::Context,
     snapshot: &SessionSnapshot,
     accent: Color32,
     actions: &mut Vec<Action>,
@@ -1299,7 +1375,7 @@ fn device_editor_ui(
     let mut confirm_delete = false;
     let mut cancel_delete = false;
     let mut delete = false;
-    theme::card(ui, |ui| {
+    editor_modal(ctx, "device_editor", accent, |ui| {
         section_title(
             ui,
             if editing {
@@ -1443,38 +1519,11 @@ fn device_editor_ui(
 }
 
 // ---------------------------------------------------------------------------
-// Traffic summary (merged into the overview)
+// Traffic details
 // ---------------------------------------------------------------------------
 
-/// Compact traffic line of the overview: current rates and totals on one row.
-/// The per-device traffic table is not shown anymore.
-fn traffic_card(ui: &mut egui::Ui, snapshot: &SessionSnapshot, accent: Color32) {
-    theme::card(ui, |ui| {
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(18.0, 6.0);
-            section_title(ui, "Trafic");
-            ui.label(
-                RichText::new(format!(
-                    "↓ {}   ↑ {}",
-                    format_rate(snapshot.incoming_rate_bps),
-                    format_rate(snapshot.outgoing_rate_bps)
-                ))
-                .size(15.5)
-                .color(accent)
-                .strong(),
-            );
-            ui.label(
-                RichText::new(format!(
-                    "Reçu {} · Envoyé {}",
-                    format_size(snapshot.total_incoming_bytes),
-                    format_size(snapshot.total_outgoing_bytes)
-                ))
-                .size(12.5)
-                .weak(),
-            );
-        });
-    });
-}
+// The traffic card is not shown anymore: the summary bar at the top shows the
+// rates. Only active downloads keep a block of their own.
 
 fn active_downloads(snapshot: &SessionSnapshot) -> Vec<(&str, &DownloadItem)> {
     snapshot
@@ -1630,7 +1679,11 @@ fn log_level(level: i32) -> (&'static str, Color32) {
 
 fn log_time(when: &str) -> String {
     match parse_time(when) {
-        Some(time) => time.format("%H:%M:%S").to_string(),
+        // Syncthing sends UTC times; show them in the time zone of the user.
+        Some(time) => time
+            .with_timezone(&chrono::Local)
+            .format("%H:%M:%S")
+            .to_string(),
         None => when.chars().take(8).collect(),
     }
 }
@@ -2025,7 +2078,7 @@ mod tests {
             ..Default::default()
         };
         let editor = FolderEditor::from_dir(&dir);
-        let draft = editor.draft();
+        let draft = editor.draft("/tmp/docs".to_string());
         assert_eq!(draft.original_id.as_deref(), Some("docs"));
         assert_eq!(draft.dir_type, "sendonly");
         assert_eq!(draft.shared_devices, vec!["REMOTE".to_string()]);
@@ -2051,8 +2104,46 @@ mod tests {
         );
 
         let new_folder = FolderEditor::new();
-        assert_eq!(new_folder.draft().dir_type, "sendreceive");
-        assert_eq!(new_folder.draft().original_id, None);
+        assert_eq!(
+            new_folder.draft("/tmp/new".to_string()).dir_type,
+            "sendreceive"
+        );
+        assert_eq!(
+            new_folder.draft("/tmp/new".to_string()).original_id,
+            None
+        );
         assert_eq!(DeviceEditor::new().draft().addresses, vec!["dynamic".to_string()]);
+    }
+
+    #[test]
+    fn folder_path_expands_home_and_refuses_relative_paths() {
+        let home = Path::new("/home/morgan");
+        assert_eq!(
+            resolve_folder_path("~/Sync/Documents", Some(home)).unwrap(),
+            "/home/morgan/Sync/Documents"
+        );
+        assert_eq!(
+            resolve_folder_path("~", Some(home)).unwrap(),
+            "/home/morgan"
+        );
+        assert_eq!(
+            resolve_folder_path("  /var/sync/docs  ", Some(home)).unwrap(),
+            "/var/sync/docs"
+        );
+        assert_eq!(
+            resolve_folder_path("\"/var/sync/docs\"", Some(home)).unwrap(),
+            "/var/sync/docs"
+        );
+        // A relative path would be created inside the working directory of
+        // Syncthing: it is refused with a clear message.
+        let err = resolve_folder_path("test", Some(home)).unwrap_err();
+        assert!(err.contains("chemin complet"), "{err}");
+        let err = resolve_folder_path("../Partages/Exemple", Some(home)).unwrap_err();
+        assert!(err.contains("chemin complet"), "{err}");
+        let err = resolve_folder_path("~moi/test", Some(home)).unwrap_err();
+        assert!(err.contains('~'), "{err}");
+        let err = resolve_folder_path("~/test", None).unwrap_err();
+        assert!(err.contains("dossier personnel"), "{err}");
+        assert!(resolve_folder_path("   ", Some(home)).is_err());
     }
 }

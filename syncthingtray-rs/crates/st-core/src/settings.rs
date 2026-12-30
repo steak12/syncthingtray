@@ -227,6 +227,26 @@ impl AppSettings {
     }
 }
 
+/// Home directory of the current user, when it is known.
+pub fn home_dir() -> Option<PathBuf> {
+    if cfg!(windows) {
+        std::env::var_os("USERPROFILE")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                let drive = std::env::var_os("HOMEDRIVE")?;
+                let path = std::env::var_os("HOMEPATH")?;
+                let mut home = PathBuf::from(drive);
+                home.push(path);
+                Some(home)
+            })
+    } else {
+        std::env::var_os("HOME")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+    }
+}
+
 /// Per-user configuration directory of the application.
 ///
 /// `SYNCTHINGTRAY_CONFIG_DIR` overrides the default location.

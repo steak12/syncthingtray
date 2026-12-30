@@ -84,8 +84,10 @@ pub struct StApp {
     settings_path: PathBuf,
     exe: PathBuf,
     settings: AppSettings,
-    /// Copy of the settings edited in the settings page. It is applied only
-    /// when the user clicks "Enregistrer", so typing never restarts the session.
+    /// Edit buffer of the settings page. Appearance, notifications and
+    /// launcher settings are saved at once. Connection fields are saved when
+    /// the user leaves the field, tests the connection or leaves the page,
+    /// so typing never restarts the session.
     settings_draft: AppSettings,
     /// Autostart state last applied for this user.
     autostart_applied: bool,
@@ -255,6 +257,14 @@ impl StApp {
                             .show(ui, |ui| self.page_ui(ui, accent, &mut actions));
                     });
             });
+        // Folder and device editors open as a modal window over the interface.
+        dashboard::editors_ui(
+            ctx,
+            self.session.as_deref(),
+            accent,
+            &mut actions,
+            &mut self.management,
+        );
         actions
     }
 
@@ -317,7 +327,7 @@ impl StApp {
                 self.log_loading,
                 actions,
             ),
-            Page::Settings => self.settings_page_ui(ui, accent, actions),
+            Page::Settings => self.settings_page_ui(ui, actions),
         }
         for action in &actions[before..] {
             if matches!(action, Action::Session(Command::FetchLog)) {
@@ -454,6 +464,11 @@ impl StApp {
             (Page::Settings, "Réglages"),
         ] {
             if nav_button(ui, self.page == page, label, accent).clicked() {
+                if self.page == Page::Settings && page != Page::Settings {
+                    // Leaving the page applies what was typed in the fields.
+                    self.autosave_settings();
+                    self.commit_connection_draft();
+                }
                 if page == Page::Journal {
                     self.log_stale = true;
                 }
@@ -681,27 +696,18 @@ impl StApp {
     // --- drawing: settings ----------------------------------------------
 
     /// Settings page of the main interface: each group is a card inside the
-    /// page, with a two-column label / control layout. No tabs, no popup.
-    fn settings_page_ui(&mut self, ui: &mut egui::Ui, accent: Color32, actions: &mut Vec<Action>) {
-        let mut save = false;
-        ui.horizontal(|ui| {
-            ui.vertical(|ui| {
-                ui.label(RichText::new("Réglages").size(24.0).strong());
-                ui.label(
-                    RichText::new("Ces réglages sont enregistrés sur cet appareil.")
-                        .size(13.5)
-                        .weak(),
-                );
-            });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if theme::primary_button(ui, "Enregistrer", accent).clicked() {
-                    save = true;
-                }
-            });
-        });
+    /// page, with a two-column label / control layout. Every change is saved
+    /// at once; there is no "Enregistrer" button.
+    fn settings_page_ui(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+        ui.label(RichText::new("Réglages").size(24.0).strong());
+        ui.label(
+            RichText::new("Les modifications sont enregistrées automatiquement.")
+                .size(13.5)
+                .weak(),
+        );
         self.notice_ui(ui);
         ui.add_space(CARD_GAP);
-        self.connection_settings_ui(ui, actions);
+        let commit_connection = self.connection_settings_ui(ui, actions);
         ui.add_space(CARD_GAP);
         let (find, start) = launcher_cards_ui(ui, &mut self.settings_draft);
         if find {
@@ -733,46 +739,85 @@ impl StApp {
             self.restart_wizard();
             return;
         }
-        if save {
-            // Apply the draft; the session restarts on the next frame if the
-            // connection settings changed. Typing alone never does that.
-            self.settings = self.settings_draft.clone();
+        self.autosave_settings();
+        if commit_connection {
+            self.commit_connection_draft();
+        }
+    }
+
+    /// Saves the non-connection settings of the page (appearance,
+    /// notifications, launcher, autostart) at once. The connection part is
+    /// left untouched here.
+    fn autosave_settings(&mut self) {
+        let mut candidate = self.settings_draft.clone();
+        candidate.connection = self.settings.connection.clone();
+        if candidate != self.settings {
+            self.settings = candidate;
             self.save_settings();
         }
     }
 
-    fn connection_settings_ui(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
+    /// Applies the typed connection settings. The session restarts once on the
+    /// next frame when the address, the key or the credentials changed.
+    fn commit_connection_draft(&mut self) {
+        if self.settings_draft.connection != self.settings.connection {
+            self.settings.connection = self.settings_draft.connection.clone();
+            self.save_settings();
+        }
+    }
+
+    /// Returns `true` when the typed connection settings must be applied now:
+    /// a field lost focus, a checkbox changed or "Tester la connexion" was
+    /// clicked. Typing alone returns `false`.
+    fn connection_settings_ui(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) -> bool {
         let draft = &mut self.settings_draft.connection;
         let show_api_key = &mut self.show_api_key;
         let show_password = &mut self.show_password;
         let test = self.test.clone();
         let mut changed = false;
+        let mut commit = false;
         let mut test_clicked = false;
         theme::card(ui, |ui| {
             card_title(ui, "Connexion à Syncthing");
             ui.add_space(2.0);
             ui.label(
-                RichText::new("Adresse et clé de l'API REST de Syncthing.")
-                    .size(13.0)
-                    .weak(),
+                RichText::new(
+                    "Adresse et clé de l'API REST de Syncthing. La connexion est appliquée quand tu quittes le champ ou cliques sur « Tester la connexion ».",
+                )
+                .size(13.0)
+                .weak(),
             );
             ui.add_space(10.0);
-            changed |= form_text(ui, "Adresse du GUI", &mut draft.url);
+            let (typed, left) = form_text_commit(ui, "Adresse du GUI", &mut draft.url);
+            changed |= typed;
+            commit |= left;
             let mut https = url_is_https(&draft.url);
             if form_row(ui, "", |ui| ui.checkbox(&mut https, "Utiliser HTTPS")).changed() {
                 changed |= set_url_https(&mut draft.url, https);
+                commit = true;
             }
-            changed |= form_secret(ui, "Clé API", &mut draft.api_key, show_api_key);
-            changed |= form_row(ui, "", |ui| {
+            let (typed, left) = form_secret_commit(ui, "Clé API", &mut draft.api_key, show_api_key);
+            changed |= typed;
+            commit |= left;
+            if form_row(ui, "", |ui| {
                 ui.checkbox(
                     &mut draft.auth_enabled,
                     "Utiliser un nom d'utilisateur et un mot de passe",
                 )
             })
-            .changed();
+            .changed()
+            {
+                changed = true;
+                commit = true;
+            }
             if draft.auth_enabled {
-                changed |= form_text(ui, "Nom d'utilisateur", &mut draft.username);
-                changed |= form_secret(ui, "Mot de passe", &mut draft.password, show_password);
+                let (typed, left) = form_text_commit(ui, "Nom d'utilisateur", &mut draft.username);
+                changed |= typed;
+                commit |= left;
+                let (typed, left) =
+                    form_secret_commit(ui, "Mot de passe", &mut draft.password, show_password);
+                changed |= typed;
+                commit |= left;
             }
             ui.add_space(4.0);
             if ui.button("Tester la connexion").clicked() {
@@ -788,7 +833,9 @@ impl StApp {
             actions.push(Action::TestConnection(
                 self.settings_draft.connection.client_config(),
             ));
+            commit = true;
         }
+        commit
     }
 
     fn appearance_settings_ui(&mut self, ui: &mut egui::Ui) {
@@ -931,17 +978,31 @@ pub(crate) fn form_text(ui: &mut egui::Ui, label: &str, value: &mut String) -> b
     })
 }
 
-fn form_secret(ui: &mut egui::Ui, label: &str, value: &mut String, show: &mut bool) -> bool {
+/// Like [`form_text`], and also tells when the field lost focus (click
+/// elsewhere, Tab, Enter), i.e. when the typed value is ready to be applied.
+pub(crate) fn form_text_commit(ui: &mut egui::Ui, label: &str, value: &mut String) -> (bool, bool) {
     form_row(ui, label, |ui| {
-        let changed = ui
-            .add(
-                egui::TextEdit::singleline(value)
-                    .password(!*show)
-                    .desired_width(ui.available_width()),
-            )
-            .changed();
+        let response = ui.add(
+            egui::TextEdit::singleline(value).desired_width(ui.available_width()),
+        );
+        (response.changed(), response.lost_focus())
+    })
+}
+
+fn form_secret_commit(
+    ui: &mut egui::Ui,
+    label: &str,
+    value: &mut String,
+    show: &mut bool,
+) -> (bool, bool) {
+    form_row(ui, label, |ui| {
+        let response = ui.add(
+            egui::TextEdit::singleline(value)
+                .password(!*show)
+                .desired_width(ui.available_width()),
+        );
         ui.checkbox(show, "Afficher");
-        changed
+        (response.changed(), response.lost_focus())
     })
 }
 
@@ -1564,7 +1625,8 @@ mod tests {
     #[test]
     fn typed_settings_do_not_restart_the_session() {
         let dir = temp_dir("draft");
-        let mut app = StApp::new(dir.join("settings.toml"), dir.join("st-desktop"));
+        let path = dir.join("settings.toml");
+        let mut app = StApp::new(path.clone(), dir.join("st-desktop"));
         app.detect_and_continue();
         app.draft.connection.url = "http://localhost:8384".to_string();
         app.draft.connection.api_key = "cle".to_string();
@@ -1573,7 +1635,8 @@ mod tests {
             .iter()
             .any(|action| matches!(action, Action::StartSession(_))));
 
-        // Every character change stays in the draft: no test, no new session.
+        // Every character change stays in the edit buffer: no test, no new
+        // session, nothing written yet for the connection.
         app.open_settings();
         app.settings_draft.connection.url = "http://192.168.1.50:8384".to_string();
         assert!(draw_frame(&mut app).is_empty());
@@ -1588,9 +1651,18 @@ mod tests {
         }
         assert_eq!(app.settings.connection.url, "http://localhost:8384");
 
-        // Saving applies the draft and restarts the session once.
-        app.settings = app.settings_draft.clone();
-        app.save_settings();
+        // A non-connection setting is saved at once, without a new session.
+        app.settings_draft.theme = ThemeMode::Dark;
+        assert!(draw_frame(&mut app).is_empty());
+        assert_eq!(app.settings.theme, ThemeMode::Dark);
+        assert_eq!(AppSettings::load(&path).theme, ThemeMode::Dark);
+        assert_eq!(app.settings.connection.url, "http://localhost:8384");
+
+        // Leaving the field (or testing the connection) applies the typed
+        // connection and restarts the session once.
+        app.autosave_settings();
+        app.commit_connection_draft();
+        assert_eq!(AppSettings::load(&path).connection.url, "http://192.168.1.50:8384");
         match draw_frame(&mut app).as_slice() {
             [Action::StartSession(connection)] => {
                 assert_eq!(connection.url, "http://192.168.1.50:8384");

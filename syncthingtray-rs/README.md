@@ -71,31 +71,38 @@ The `st-android` crate is added in step 5.
     when offline;
   - sidebar: overview, folders, devices, journal and settings;
   - overview: quick actions (scan all, pause/resume all, refresh, web GUI),
-    errors with "Effacer les erreurs", compact folders and devices, a compact
-    traffic line (rates and totals), downloads and recent changes;
+    errors with "Effacer les erreurs", compact folders and devices, downloads
+    and recent changes. Traffic is only shown in the summary bar;
   - folders: status, progress, sizes, last scan, last file, shared devices,
     remote completions, item errors, and actions (scan, pause/resume, open the
-    folder in the file manager, edit). "Ajouter un dossier" opens an inline
-    editor (ID, label, path, type and devices to share with). The editor also
-    deletes a folder after a confirmation; files on disk are kept;
+    folder in the file manager, edit). "Ajouter un dossier" opens a modal
+    window (ID, label, path, type and devices to share with) over a darkened
+    interface. The modal stays open until the user saves, cancels or deletes.
+    The path must be a full path; a leading `~` is replaced by the home
+    directory of the user (a relative path is refused with a message). The
+    editor also deletes a folder after a confirmation; files on disk are kept;
   - devices: status, connection, version, traffic, completion, pause/resume and
-    edit. "Ajouter un appareil" opens an inline editor (device ID, name,
-    addresses and folders to share with). The editor also deletes a device
-    after a confirmation; the device is removed from all shares first;
+    edit. "Ajouter un appareil" opens a modal window (device ID, name,
+    addresses and folders to share with) over a darkened interface. It also
+    deletes a device after a confirmation; the device is removed from all
+    shares first;
   - right-click menus on folders and devices (overview, folders and devices
     pages): scan, pause/resume, open folder, edit, delete, open the web GUI and
     copy the name, ID, path or address. Log lines have copy actions too;
   - journal: Syncthing log with levels, a refresh button and "Copier tout". It
     reads both the numeric levels of Syncthing v1 and the text levels of
     Syncthing v2 (`INFO`, `WARN`, ...), and null answers are shown as an empty
-    log;
+    log. Times are shown in the time zone of the user;
   - settings page made of stacked cards with label / control rows: connection
     (HTTP/HTTPS checkbox), built-in Syncthing, startup, interface (theme,
     accent swatches), notifications and the button to restart the wizard. The
-    fields edit a draft: typing never restarts the session or tries a
-    connection. "Tester la connexion" tests the draft; "Enregistrer" writes
-    `settings.toml`, applies the autostart entry and restarts the session when
-    the connection changed;
+    fields edit a buffer: typing never restarts the session or tries a
+    connection. There is no "Enregistrer" button: appearance, notification,
+    launcher and startup changes are written to `settings.toml` at once;
+    connection changes (address, API key, username, password) are written when
+    the field loses focus, when the user clicks "Tester la connexion", or when
+    the user leaves the settings page; the session then restarts once with
+    the new connection. The autostart entry follows the startup setting;
   - text can be selected with the mouse and copied with Ctrl+C; the right-click
     menus of the pages also provide "Copier" actions;
   - cards take the full page width; the summary bar shows the state on one row
