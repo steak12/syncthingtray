@@ -147,6 +147,16 @@ impl DirType {
             DirType::ReceiveEncrypted => "Receive Encrypted",
         }
     }
+
+    /// Folder type stored in the Syncthing config.
+    pub fn api_value(self) -> &'static str {
+        match self {
+            DirType::SendOnly => "sendonly",
+            DirType::ReceiveOnly => "receiveonly",
+            DirType::ReceiveEncrypted => "receiveencrypted",
+            DirType::Unknown | DirType::SendReceive => "sendreceive",
+        }
+    }
 }
 
 /// Status of a remote device. Syncthing does not send it directly: it is

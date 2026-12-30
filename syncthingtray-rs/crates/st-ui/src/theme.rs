@@ -129,6 +129,15 @@ pub fn apply(ctx: &egui::Context, mode: ThemeMode, accent_setting: &str) -> bool
 
 /// Rounded card with a surface background, used for every block of content.
 pub fn card(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
+    card_response(ui, add_contents);
+}
+
+/// Same as [`card`], and returns the response of the card container so a
+/// right-click menu can be attached to the whole card.
+pub fn card_response<R>(
+    ui: &mut egui::Ui,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> egui::InnerResponse<R> {
     let visuals = ui.visuals().clone();
     egui::Frame::new()
         .fill(visuals.extreme_bg_color)
@@ -138,8 +147,8 @@ pub fn card(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
         .show(ui, |ui| {
             // Cards take the full width of the page, like a sheet of content.
             ui.set_min_width(ui.available_width());
-            add_contents(ui);
-        });
+            add_contents(ui)
+        })
 }
 
 /// Accent button for the main action of a screen.

@@ -36,6 +36,41 @@ pub enum Command {
     ClearErrors,
     /// Fetch the Syncthing log.
     FetchLog,
+    /// Add or update a folder and the devices it is shared with.
+    SaveFolder(FolderDraft),
+    /// Remove a folder from the Syncthing config.
+    DeleteFolder { folder: String },
+    /// Add or update a device and the folders shared with it.
+    SaveDevice(DeviceDraft),
+    /// Remove a device from the Syncthing config.
+    DeleteDevice { device: String },
+}
+
+/// Folder fields edited in the interface and sent to Syncthing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FolderDraft {
+    /// ID of the folder when editing; `None` when adding a new folder.
+    pub original_id: Option<String>,
+    pub id: String,
+    pub label: String,
+    pub path: String,
+    /// Syncthing folder type: `sendreceive`, `sendonly`, `receiveonly` or
+    /// `receiveencrypted`.
+    pub dir_type: String,
+    /// IDs of the remote devices that share this folder. The local device is
+    /// always added by the session.
+    pub shared_devices: Vec<String>,
+}
+
+/// Device fields edited in the interface and sent to Syncthing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeviceDraft {
+    pub original_id: Option<String>,
+    pub id: String,
+    pub name: String,
+    pub addresses: Vec<String>,
+    /// IDs of the folders shared with this device.
+    pub shared_folders: Vec<String>,
 }
 
 /// What the interface shows of the session.
@@ -89,6 +124,8 @@ pub enum SessionUpdate {
     Log(Vec<LogEntry>),
     /// Short feedback about a command.
     Notice { text: String, ok: bool },
+    /// A folder or device change was applied: the interface closes its editor.
+    EditorDone,
 }
 
 /// Receives the session messages and wakes the window.
@@ -577,6 +614,296 @@ async fn handle_command(
                 false,
             ),
         },
+        Command::SaveFolder(draft) => save_folder(client, state, &draft, emitter).await?,
+        Command::DeleteFolder { folder } => {
+            delete_folder(client, state, &folder, emitter).await?
+        }
+        Command::SaveDevice(draft) => save_device(client, state, &draft, emitter).await?,
+        Command::DeleteDevice { device } => {
+            delete_device(client, state, &device, emitter).await?
+        }
+    }
+    Ok(())
+}
+
+/// Message for a refused config change. Syncthing sends the reason (unknown
+/// device, duplicate ID, ...) in the body of a 400 or 500 answer.
+fn config_error(err: &Error, url: &str) -> String {
+    match err {
+        Error::Http {
+            status, body, ..
+        } if !body.is_empty() && !matches!(status, 401 | 403 | 404) => {
+            format!("Syncthing a refusé la modification (HTTP {status}) : {body}")
+        }
+        _ => crate::wizard::friendly_error(err, url),
+    }
+}
+
+/// Fetches the config again after a change and refreshes the connections.
+async fn reload_config(
+    client: &SyncthingClient,
+    state: &mut SyncthingState,
+) -> st_core::Result<()> {
+    let config = client.config().await?;
+    state.apply_config(&config);
+    refresh_connections(client, state).await?;
+    Ok(())
+}
+
+/// Adds or edits a folder and its sharing with remote devices.
+async fn save_folder(
+    client: &SyncthingClient,
+    state: &mut SyncthingState,
+    draft: &FolderDraft,
+    emitter: &Emitter,
+) -> st_core::Result<()> {
+    let url = client.base_url();
+    let id = draft.id.trim();
+    let label = draft.label.trim();
+    let path = draft.path.trim();
+    if id.is_empty() {
+        notice(emitter, "L'identifiant du dossier est obligatoire.".to_string(), false);
+        return Ok(());
+    }
+    if path.is_empty() {
+        notice(emitter, "Le chemin du dossier est obligatoire.".to_string(), false);
+        return Ok(());
+    }
+    let editing = draft.original_id.is_some();
+    if !editing && state.dir(id).is_some() {
+        notice(
+            emitter,
+            format!("Un dossier avec l'identifiant « {id} » existe déjà."),
+            false,
+        );
+        return Ok(());
+    }
+    // The local device is always part of the folder devices.
+    let mut devices = Vec::new();
+    if !state.my_id.is_empty() {
+        devices.push(serde_json::json!({ "deviceID": state.my_id }));
+    }
+    for device_id in &draft.shared_devices {
+        if !device_id.is_empty() && device_id != &state.my_id {
+            devices.push(serde_json::json!({ "deviceID": device_id }));
+        }
+    }
+    let result = if let Some(original) = &draft.original_id {
+        let changes = serde_json::json!({
+            "label": label,
+            "path": path,
+            "type": draft.dir_type,
+            "devices": devices,
+        });
+        client.update_folder(original, &changes).await
+    } else {
+        let folder = serde_json::json!({
+            "id": id,
+            "label": label,
+            "path": path,
+            "type": draft.dir_type,
+            "devices": devices,
+        });
+        client.add_folder(&folder).await
+    };
+    match result {
+        Ok(()) => {
+            reload_config(client, state).await?;
+            refresh_folder_stats(client, state).await;
+            refresh_folder_statuses(client, state).await;
+            emitter.send(SessionUpdate::EditorDone);
+            let name = if label.is_empty() { id } else { label };
+            notice(
+                emitter,
+                format!(
+                    "Dossier « {name} » {}.",
+                    if editing { "enregistré" } else { "ajouté" }
+                ),
+                true,
+            );
+        }
+        Err(err) => notice(emitter, config_error(&err, url), false),
+    }
+    Ok(())
+}
+
+/// Removes a folder from the Syncthing config. Files on disk are kept.
+async fn delete_folder(
+    client: &SyncthingClient,
+    state: &mut SyncthingState,
+    folder: &str,
+    emitter: &Emitter,
+) -> st_core::Result<()> {
+    let url = client.base_url();
+    let name = folder_name(state, folder);
+    match client.delete_folder(folder).await {
+        Ok(()) => {
+            reload_config(client, state).await?;
+            refresh_folder_stats(client, state).await;
+            emitter.send(SessionUpdate::EditorDone);
+            notice(
+                emitter,
+                format!(
+                    "Dossier « {name} » supprimé de Syncthing. Les fichiers sur le disque ne sont pas supprimés."
+                ),
+                true,
+            );
+        }
+        Err(err) => notice(emitter, config_error(&err, url), false),
+    }
+    Ok(())
+}
+
+/// Adds or edits a device, then applies the folders shared with it.
+async fn save_device(
+    client: &SyncthingClient,
+    state: &mut SyncthingState,
+    draft: &DeviceDraft,
+    emitter: &Emitter,
+) -> st_core::Result<()> {
+    let url = client.base_url();
+    let id = draft.id.trim();
+    let name = draft.name.trim();
+    if id.is_empty() {
+        notice(
+            emitter,
+            "L'identifiant de l'appareil est obligatoire.".to_string(),
+            false,
+        );
+        return Ok(());
+    }
+    if id == state.my_id {
+        notice(
+            emitter,
+            "Cet identifiant est celui de cet appareil.".to_string(),
+            false,
+        );
+        return Ok(());
+    }
+    let editing = draft.original_id.is_some();
+    if !editing && state.dev(id).is_some() {
+        notice(
+            emitter,
+            format!("Un appareil avec l'identifiant « {id} » existe déjà."),
+            false,
+        );
+        return Ok(());
+    }
+    let mut addresses: Vec<String> = draft
+        .addresses
+        .iter()
+        .map(|address| address.trim().to_string())
+        .filter(|address| !address.is_empty())
+        .collect();
+    if addresses.is_empty() {
+        addresses.push("dynamic".to_string());
+    }
+    let result = if let Some(original) = &draft.original_id {
+        let changes = serde_json::json!({
+            "name": name,
+            "addresses": addresses,
+        });
+        client.update_device(original, &changes).await
+    } else {
+        let device = serde_json::json!({
+            "deviceID": id,
+            "name": name,
+            "addresses": addresses,
+        });
+        client.add_device(&device).await
+    };
+    match result {
+        Ok(()) => {
+            update_device_shares(client, state, id, &draft.shared_folders).await?;
+            reload_config(client, state).await?;
+            refresh_folder_stats(client, state).await;
+            refresh_folder_statuses(client, state).await;
+            emitter.send(SessionUpdate::EditorDone);
+            let shown = if name.is_empty() { id } else { name };
+            notice(
+                emitter,
+                format!(
+                    "Appareil « {shown} » {}.",
+                    if editing { "enregistré" } else { "ajouté" }
+                ),
+                true,
+            );
+        }
+        Err(err) => notice(emitter, config_error(&err, url), false),
+    }
+    Ok(())
+}
+
+/// Removes a device from every folder, then from the Syncthing config.
+async fn delete_device(
+    client: &SyncthingClient,
+    state: &mut SyncthingState,
+    device: &str,
+    emitter: &Emitter,
+) -> st_core::Result<()> {
+    let url = client.base_url();
+    let name = state.device_name(device).to_string();
+    if device == state.my_id {
+        notice(
+            emitter,
+            "Cet appareil ne peut pas être supprimé.".to_string(),
+            false,
+        );
+        return Ok(());
+    }
+    if let Err(err) = update_device_shares(client, state, device, &[]).await {
+        notice(emitter, config_error(&err, url), false);
+        return Ok(());
+    }
+    match client.delete_device(device).await {
+        Ok(()) => {
+            reload_config(client, state).await?;
+            refresh_folder_stats(client, state).await;
+            emitter.send(SessionUpdate::EditorDone);
+            notice(emitter, format!("Appareil « {name} » supprimé."), true);
+        }
+        Err(err) => notice(emitter, config_error(&err, url), false),
+    }
+    Ok(())
+}
+
+/// Adds or removes a device in the folder configs so that exactly the folders
+/// of `shared_folders` are shared with it.
+async fn update_device_shares(
+    client: &SyncthingClient,
+    state: &SyncthingState,
+    device_id: &str,
+    shared_folders: &[String],
+) -> st_core::Result<()> {
+    let Some(folders) = state.raw_config.get("folders").and_then(|v| v.as_array()) else {
+        return Ok(());
+    };
+    for folder in folders {
+        let Some(folder_id) = folder.get("id").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let wanted = shared_folders.iter().any(|id| id == folder_id);
+        let mut devices = folder
+            .get("devices")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let present = devices
+            .iter()
+            .any(|entry| entry.get("deviceID").and_then(|v| v.as_str()) == Some(device_id));
+        if wanted == present {
+            continue;
+        }
+        if wanted {
+            devices.push(serde_json::json!({ "deviceID": device_id }));
+        } else {
+            devices.retain(|entry| {
+                entry.get("deviceID").and_then(|v| v.as_str()) != Some(device_id)
+            });
+        }
+        client
+            .update_folder(folder_id, &serde_json::json!({ "devices": devices }))
+            .await?;
     }
     Ok(())
 }
@@ -746,6 +1073,37 @@ mod tests {
             })))
             .mount(&server)
             .await;
+        // Config changes: add/edit/delete folders and devices.
+        Mock::given(method("POST"))
+            .and(path("/config/folders"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .mount(&server)
+            .await;
+        Mock::given(method("PATCH"))
+            .and(path("/config/folders/f1"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .mount(&server)
+            .await;
+        Mock::given(method("DELETE"))
+            .and(path("/config/folders/f1"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/config/devices"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .mount(&server)
+            .await;
+        Mock::given(method("PATCH"))
+            .and(path("/config/devices/REMOTE-ID"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .mount(&server)
+            .await;
+        Mock::given(method("DELETE"))
+            .and(path("/config/devices/REMOTE-ID"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .mount(&server)
+            .await;
         Mock::given(method("GET"))
             .and(path("/db/status"))
             .and(query_param("folder", "f1"))
@@ -902,6 +1260,181 @@ mod tests {
         assert_eq!(log[0].message, "bonjour");
         assert_eq!(log[0].level, 1);
         assert!(log[0].logger_name.is_empty());
+
+        // Closing the command channel stops the session.
+        drop(cmd_tx);
+        tokio::time::timeout(Duration::from_secs(5), handle)
+            .await
+            .expect("session did not stop")
+            .unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn session_manages_folders_and_devices() {
+        let server = mock_server().await;
+        let (cmd_tx, cmd_rx) = unbounded_channel();
+        let (update_tx, mut update_rx) = unbounded_channel();
+        let emitter = Emitter::new(
+            move |update| {
+                let _ = update_tx.send(update);
+            },
+            || {},
+        );
+        let handle = tokio::spawn(run(settings_for(&server.uri()), cmd_rx, emitter));
+        wait_for(&mut update_rx, |update| {
+            matches!(update, SessionUpdate::Snapshot(snapshot) if snapshot.connected && snapshot.has_config)
+        })
+        .await;
+
+        // Add a folder shared with the remote device.
+        cmd_tx
+            .send(Command::SaveFolder(FolderDraft {
+                original_id: None,
+                id: "photos".into(),
+                label: "Photos".into(),
+                path: "/tmp/photos".into(),
+                dir_type: "sendreceive".into(),
+                shared_devices: vec!["REMOTE-ID".into()],
+            }))
+            .unwrap();
+        wait_for(&mut update_rx, |update| {
+            matches!(update, SessionUpdate::EditorDone)
+        })
+        .await;
+        wait_for(&mut update_rx, |update| {
+            matches!(update, SessionUpdate::Notice { ok: true, text } if text.contains("Photos"))
+        })
+        .await;
+
+        // Edit a folder.
+        cmd_tx
+            .send(Command::SaveFolder(FolderDraft {
+                original_id: Some("f1".into()),
+                id: "f1".into(),
+                label: "Docs 2".into(),
+                path: "/tmp/docs".into(),
+                dir_type: "sendonly".into(),
+                shared_devices: vec!["REMOTE-ID".into()],
+            }))
+            .unwrap();
+        wait_for(&mut update_rx, |update| {
+            matches!(update, SessionUpdate::Notice { ok: true, text } if text.contains("Docs 2"))
+        })
+        .await;
+
+        // Add a device and share folder f1 with it.
+        cmd_tx
+            .send(Command::SaveDevice(DeviceDraft {
+                original_id: None,
+                id: "NEW-DEVICE-ID".into(),
+                name: "Téléphone".into(),
+                addresses: vec!["dynamic".into()],
+                shared_folders: vec!["f1".into()],
+            }))
+            .unwrap();
+        wait_for(&mut update_rx, |update| {
+            matches!(update, SessionUpdate::Notice { ok: true, text } if text.contains("Téléphone"))
+        })
+        .await;
+
+        // Duplicate folder ID is refused before any request.
+        cmd_tx
+            .send(Command::SaveFolder(FolderDraft {
+                original_id: None,
+                id: "f1".into(),
+                label: "Doublon".into(),
+                path: "/tmp/doublon".into(),
+                dir_type: "sendreceive".into(),
+                shared_devices: Vec::new(),
+            }))
+            .unwrap();
+        wait_for(&mut update_rx, |update| {
+            matches!(update, SessionUpdate::Notice { ok: false, text } if text.contains("existe déjà"))
+        })
+        .await;
+
+        // Delete the remote device (also removed from f1), then folder f1.
+        cmd_tx
+            .send(Command::DeleteDevice {
+                device: "REMOTE-ID".into(),
+            })
+            .unwrap();
+        wait_for(&mut update_rx, |update| {
+            matches!(update, SessionUpdate::Notice { ok: true, text } if text.contains("Appareil « Autre » supprimé"))
+        })
+        .await;
+        cmd_tx
+            .send(Command::DeleteFolder {
+                folder: "f1".into(),
+            })
+            .unwrap();
+        wait_for(&mut update_rx, |update| {
+            matches!(update, SessionUpdate::Notice { ok: true, text } if text.contains("Dossier « Docs » supprimé"))
+        })
+        .await;
+
+        let requests = server.received_requests().await.unwrap();
+        fn matching<'a>(
+            requests: &'a [wiremock::Request],
+            method: &str,
+            path: &str,
+        ) -> Vec<&'a wiremock::Request> {
+            requests
+                .iter()
+                .filter(|request| request.method.as_str() == method && request.url.path() == path)
+                .collect()
+        }
+        let added: serde_json::Value = serde_json::from_slice(
+            &matching(&requests, "POST", "/config/folders")
+                .first()
+                .expect("folder added")
+                .body,
+        )
+        .unwrap();
+        assert_eq!(added["id"], json!("photos"));
+        assert_eq!(added["label"], json!("Photos"));
+        assert_eq!(added["path"], json!("/tmp/photos"));
+        assert_eq!(added["type"], json!("sendreceive"));
+        let devices: Vec<&str> = added["devices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|entry| entry["deviceID"].as_str())
+            .collect();
+        assert_eq!(devices, vec!["LOCAL-ID", "REMOTE-ID"]);
+
+        let patches: Vec<serde_json::Value> = matching(&requests, "PATCH", "/config/folders/f1")
+            .iter()
+            .map(|request| serde_json::from_slice(&request.body).unwrap())
+            .collect();
+        assert!(patches
+            .iter()
+            .any(|patch| patch["label"] == json!("Docs 2") && patch["type"] == json!("sendonly")));
+        assert!(patches.iter().any(|patch| {
+            patch["devices"].as_array().is_some_and(|list| {
+                list.iter()
+                    .any(|entry| entry["deviceID"] == json!("NEW-DEVICE-ID"))
+            })
+        }));
+        assert!(patches.iter().any(|patch| {
+            patch["devices"].as_array().is_some_and(|list| {
+                list.iter()
+                    .all(|entry| entry["deviceID"] != json!("REMOTE-ID"))
+            })
+        }));
+
+        let added_device: serde_json::Value = serde_json::from_slice(
+            &matching(&requests, "POST", "/config/devices")
+                .first()
+                .expect("device added")
+                .body,
+        )
+        .unwrap();
+        assert_eq!(added_device["deviceID"], json!("NEW-DEVICE-ID"));
+        assert_eq!(added_device["name"], json!("Téléphone"));
+        assert_eq!(added_device["addresses"], json!(["dynamic"]));
+        assert!(!matching(&requests, "DELETE", "/config/devices/REMOTE-ID").is_empty());
+        assert!(!matching(&requests, "DELETE", "/config/folders/f1").is_empty());
 
         // Closing the command channel stops the session.
         drop(cmd_tx);

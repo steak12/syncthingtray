@@ -40,10 +40,14 @@ The `st-android` crate is added in step 5.
 
 ## `st-core`
 
-- `client`: Syncthing REST client. It detects the API layout: Syncthing v2 serves
-  the routes at the root, Syncthing v1 under `/rest/`. It covers status, config,
-  connections, errors, log, statistics, `db/*`, folder errors, restart/shutdown,
-  support bundle and the long polling event streams (`events`, `events/disk`).
+- `client`: Syncthing REST client. It detects the API layout (v2 routes at the
+  root, v1 under `/rest/`). It covers status, config, connections, errors, log,
+  statistics, `db/*`, folder errors, restart/shutdown, support bundle and the
+  long polling event streams (`events`, `events/disk`). Folders and devices are
+  added, edited and removed with the `config/folders` and `config/devices`
+  routes (`POST`, `PATCH`, `DELETE`), so Syncthing keeps its default fields and
+  checks the answer. The log parser accepts the numeric levels of Syncthing v1
+  and the text levels of Syncthing v2 (`INFO`, `WARN`, ...).
   For a local HTTPS address, the self-signed certificate of Syncthing
   (`https-cert.pem` next to `config.xml`) is accepted; a remote address keeps
   the normal certificate check.
@@ -71,15 +75,29 @@ The `st-android` crate is added in step 5.
     traffic line (rates and totals), downloads and recent changes;
   - folders: status, progress, sizes, last scan, last file, shared devices,
     remote completions, item errors, and actions (scan, pause/resume, open the
-    folder in the file manager);
-  - devices: status, connection, version, traffic, completion and pause/resume;
-  - journal: Syncthing log with levels and a refresh button. It reads both
-    the numeric levels of Syncthing v1 and the text levels of Syncthing v2
-    (`INFO`, `WARN`, ...), and null answers are shown as an empty log;
+    folder in the file manager, edit). "Ajouter un dossier" opens an inline
+    editor (ID, label, path, type and devices to share with). The editor also
+    deletes a folder after a confirmation; files on disk are kept;
+  - devices: status, connection, version, traffic, completion, pause/resume and
+    edit. "Ajouter un appareil" opens an inline editor (device ID, name,
+    addresses and folders to share with). The editor also deletes a device
+    after a confirmation; the device is removed from all shares first;
+  - right-click menus on folders and devices (overview, folders and devices
+    pages): scan, pause/resume, open folder, edit, delete, open the web GUI and
+    copy the name, ID, path or address. Log lines have copy actions too;
+  - journal: Syncthing log with levels, a refresh button and "Copier tout". It
+    reads both the numeric levels of Syncthing v1 and the text levels of
+    Syncthing v2 (`INFO`, `WARN`, ...), and null answers are shown as an empty
+    log;
   - settings page made of stacked cards with label / control rows: connection
     (HTTP/HTTPS checkbox), built-in Syncthing, startup, interface (theme,
     accent swatches), notifications and the button to restart the wizard. The
-    save button writes `settings.toml` and applies the autostart entry.
+    fields edit a draft: typing never restarts the session or tries a
+    connection. "Tester la connexion" tests the draft; "Enregistrer" writes
+    `settings.toml`, applies the autostart entry and restarts the session when
+    the connection changed;
+  - text can be selected with the mouse and copied with Ctrl+C; the right-click
+    menus of the pages also provide "Copier" actions;
   - cards take the full page width; the summary bar shows the state on one row
     and fixed-width key figures below it.
 - First-run wizard (four steps): welcome, connection (detect `config.xml`,

@@ -1,6 +1,8 @@
 //! Drawing of the main desktop interface: summary bar, quick actions and the
 //! pages (overview, folders, devices, journal).
 
+use std::collections::BTreeSet;
+
 use chrono::{DateTime, Utc};
 use egui::{Color32, CornerRadius, Frame, Margin, RichText};
 use st_core::client::LogEntry;
@@ -10,12 +12,205 @@ use st_core::{
     DirType, OverallStatus, SystemError,
 };
 
-use crate::app::Action;
-use crate::session::{Command, SessionSnapshot};
+use crate::app::{form_row, form_text, hint, Action, Page};
+use crate::session::{Command, DeviceDraft, FolderDraft, SessionSnapshot};
 use crate::theme;
 
 /// Vertical gap between two cards of a page.
 const CARD_GAP: f32 = 12.0;
+
+// ---------------------------------------------------------------------------
+// Inline editors and management state
+// ---------------------------------------------------------------------------
+
+/// Inline editor of one folder (new or existing).
+#[derive(Debug, Clone)]
+pub struct FolderEditor {
+    /// ID of the folder when editing; `None` when adding a folder.
+    pub original_id: Option<String>,
+    pub id: String,
+    pub label: String,
+    pub path: String,
+    pub dir_type: DirType,
+    /// IDs of the remote devices that share this folder.
+    pub shared_devices: BTreeSet<String>,
+    /// True while a save or delete request waits for Syncthing.
+    pub saving: bool,
+    /// Local validation message shown in the editor.
+    pub error: Option<String>,
+    /// True when the delete confirmation is shown.
+    pub confirm_delete: bool,
+}
+
+impl FolderEditor {
+    pub fn new() -> Self {
+        Self {
+            original_id: None,
+            id: String::new(),
+            label: String::new(),
+            path: String::new(),
+            dir_type: DirType::SendReceive,
+            shared_devices: BTreeSet::new(),
+            saving: false,
+            error: None,
+            confirm_delete: false,
+        }
+    }
+
+    pub fn from_dir(dir: &Dir) -> Self {
+        Self {
+            original_id: Some(dir.id.clone()),
+            id: dir.id.clone(),
+            label: dir.label.clone(),
+            path: dir.path.clone(),
+            dir_type: dir.dir_type,
+            shared_devices: dir.device_ids.iter().cloned().collect(),
+            saving: false,
+            error: None,
+            confirm_delete: false,
+        }
+    }
+
+    fn draft(&self) -> FolderDraft {
+        FolderDraft {
+            original_id: self.original_id.clone(),
+            id: self.id.trim().to_string(),
+            label: self.label.trim().to_string(),
+            path: self.path.trim().to_string(),
+            dir_type: self.dir_type.api_value().to_string(),
+            shared_devices: self.shared_devices.iter().cloned().collect(),
+        }
+    }
+}
+
+/// Inline editor of one device (new or existing).
+#[derive(Debug, Clone)]
+pub struct DeviceEditor {
+    pub original_id: Option<String>,
+    pub id: String,
+    pub name: String,
+    /// Comma separated addresses, for example `dynamic` or `host:port`.
+    pub addresses: String,
+    /// IDs of the folders shared with this device.
+    pub shared_folders: BTreeSet<String>,
+    pub saving: bool,
+    pub error: Option<String>,
+    pub confirm_delete: bool,
+}
+
+impl DeviceEditor {
+    pub fn new() -> Self {
+        Self {
+            original_id: None,
+            id: String::new(),
+            name: String::new(),
+            addresses: "dynamic".to_string(),
+            shared_folders: BTreeSet::new(),
+            saving: false,
+            error: None,
+            confirm_delete: false,
+        }
+    }
+
+    pub fn from_dev(dev: &Dev, dirs: &[Dir]) -> Self {
+        let shared_folders = dirs
+            .iter()
+            .filter(|dir| dir.device_ids.iter().any(|id| id == &dev.id))
+            .map(|dir| dir.id.clone())
+            .collect();
+        Self {
+            original_id: Some(dev.id.clone()),
+            id: dev.id.clone(),
+            name: dev.name.clone(),
+            addresses: if dev.addresses.is_empty() {
+                "dynamic".to_string()
+            } else {
+                dev.addresses.join(", ")
+            },
+            shared_folders,
+            saving: false,
+            error: None,
+            confirm_delete: false,
+        }
+    }
+
+    fn draft(&self) -> DeviceDraft {
+        DeviceDraft {
+            original_id: self.original_id.clone(),
+            id: self.id.trim().to_string(),
+            name: self.name.trim().to_string(),
+            addresses: split_addresses(&self.addresses),
+            shared_folders: self.shared_folders.iter().cloned().collect(),
+        }
+    }
+}
+
+fn split_addresses(text: &str) -> Vec<String> {
+    text.split([',', ';', '\n'])
+        .map(str::trim)
+        .filter(|address| !address.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// State shared by the pages that manage folders and devices: the inline
+/// editors and the page to open when a context menu starts an edition.
+#[derive(Default)]
+pub struct Management {
+    pub folder_editor: Option<FolderEditor>,
+    pub device_editor: Option<DeviceEditor>,
+    /// Page to show on the next frame.
+    pub goto: Option<Page>,
+}
+
+impl Management {
+    pub fn new_folder(&mut self) {
+        self.device_editor = None;
+        self.folder_editor = Some(FolderEditor::new());
+        self.goto = Some(Page::Folders);
+    }
+
+    pub fn edit_folder(&mut self, dir: &Dir, confirm_delete: bool) {
+        self.device_editor = None;
+        let mut editor = FolderEditor::from_dir(dir);
+        editor.confirm_delete = confirm_delete;
+        self.folder_editor = Some(editor);
+        self.goto = Some(Page::Folders);
+    }
+
+    pub fn new_device(&mut self) {
+        self.folder_editor = None;
+        self.device_editor = Some(DeviceEditor::new());
+        self.goto = Some(Page::Devices);
+    }
+
+    pub fn edit_device(&mut self, dev: &Dev, dirs: &[Dir], confirm_delete: bool) {
+        self.folder_editor = None;
+        let mut editor = DeviceEditor::from_dev(dev, dirs);
+        editor.confirm_delete = confirm_delete;
+        self.device_editor = Some(editor);
+        self.goto = Some(Page::Devices);
+    }
+
+    /// A command was refused: the open editor shows the reason and can be
+    /// corrected and saved again.
+    pub fn editor_failed(&mut self, message: &str) {
+        if let Some(editor) = &mut self.folder_editor {
+            editor.saving = false;
+            editor.error = Some(message.to_string());
+        }
+        if let Some(editor) = &mut self.device_editor {
+            editor.saving = false;
+            editor.error = Some(message.to_string());
+        }
+    }
+
+    /// Closes the open editor after a successful change.
+    pub fn editor_done(&mut self) {
+        self.folder_editor = None;
+        self.device_editor = None;
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Summary bar
@@ -163,6 +358,7 @@ pub fn overview_ui(
     snapshot: Option<&SessionSnapshot>,
     accent: Color32,
     actions: &mut Vec<Action>,
+    mgmt: &mut Management,
 ) {
     let Some(snapshot) = snapshot else {
         ui.label(RichText::new("En attente de Syncthing…").weak());
@@ -184,7 +380,7 @@ pub fn overview_ui(
             ui.label(RichText::new("Aucun dossier configuré dans Syncthing.").weak());
         }
         for dir in &snapshot.dirs {
-            folder_row(ui, dir, accent);
+            folder_row(ui, dir, snapshot, accent, actions, mgmt);
             ui.add_space(4.0);
         }
     });
@@ -193,7 +389,7 @@ pub fn overview_ui(
         section_title(ui, "Appareils");
         ui.add_space(6.0);
         for dev in &snapshot.devs {
-            device_row(ui, dev, &snapshot.my_id, accent);
+            device_row(ui, dev, snapshot, accent, actions, mgmt);
             ui.add_space(4.0);
         }
     });
@@ -295,8 +491,15 @@ fn errors_card(
     });
 }
 
-fn folder_row(ui: &mut egui::Ui, dir: &Dir, accent: Color32) {
-    Frame::new()
+fn folder_row(
+    ui: &mut egui::Ui,
+    dir: &Dir,
+    snapshot: &SessionSnapshot,
+    accent: Color32,
+    actions: &mut Vec<Action>,
+    mgmt: &mut Management,
+) {
+    let response = Frame::new()
         .fill(ui.visuals().faint_bg_color)
         .corner_radius(CornerRadius::same(8))
         .inner_margin(Margin::symmetric(12, 8))
@@ -339,10 +542,20 @@ fn folder_row(ui: &mut egui::Ui, dir: &Dir, accent: Color32) {
             }
             ui.label(RichText::new(details.join(" — ")).size(12.5).weak());
         });
+    response.response.container_context_menu(|ui| {
+        folder_context_menu(ui, dir, snapshot, actions, mgmt);
+    });
 }
 
-fn device_row(ui: &mut egui::Ui, dev: &Dev, my_id: &str, accent: Color32) {
-    Frame::new()
+fn device_row(
+    ui: &mut egui::Ui,
+    dev: &Dev,
+    snapshot: &SessionSnapshot,
+    accent: Color32,
+    actions: &mut Vec<Action>,
+    mgmt: &mut Management,
+) {
+    let response = Frame::new()
         .fill(ui.visuals().faint_bg_color)
         .corner_radius(CornerRadius::same(8))
         .inner_margin(Margin::symmetric(12, 8))
@@ -363,7 +576,7 @@ fn device_row(ui: &mut egui::Ui, dev: &Dev, my_id: &str, accent: Color32) {
                 });
             });
             let mut details = Vec::new();
-            if dev.id != my_id {
+            if dev.id != snapshot.my_id {
                 details.push(short_id(&dev.id));
             }
             if dev.is_connected() && !dev.connection_address.is_empty() {
@@ -396,6 +609,9 @@ fn device_row(ui: &mut egui::Ui, dev: &Dev, my_id: &str, accent: Color32) {
                 );
             }
         });
+    response.response.container_context_menu(|ui| {
+        device_context_menu(ui, dev, snapshot, actions, mgmt);
+    });
 }
 
 fn recent_changes_card(ui: &mut egui::Ui, snapshot: &SessionSnapshot, _accent: Color32) {
@@ -450,8 +666,19 @@ pub fn folders_ui(
     snapshot: Option<&SessionSnapshot>,
     accent: Color32,
     actions: &mut Vec<Action>,
+    mgmt: &mut Management,
 ) {
-    page_title(ui, "Dossiers", "Dossiers partagés par Syncthing.");
+    let online = snapshot.map(|s| s.connected).unwrap_or(false);
+    if page_header(
+        ui,
+        "Dossiers",
+        "Dossiers partagés par Syncthing.",
+        "Ajouter un dossier",
+        accent,
+        online,
+    ) {
+        mgmt.new_folder();
+    }
     let Some(snapshot) = snapshot else {
         ui.label(RichText::new("En attente de Syncthing…").weak());
         return;
@@ -460,16 +687,27 @@ pub fn folders_ui(
         ui.label(RichText::new("Syncthing n'est pas connecté.").weak());
         return;
     }
+    if mgmt.folder_editor.is_some() {
+        folder_editor_ui(ui, snapshot, accent, actions, mgmt);
+        ui.add_space(CARD_GAP);
+    }
     if snapshot.dirs.is_empty() {
-        theme::card(ui, |ui| {
-            section_title(ui, "Aucun dossier");
-            ui.add_space(4.0);
-            ui.label(RichText::new("Aucun dossier configuré dans Syncthing.").weak());
-        });
+        if mgmt.folder_editor.is_none() {
+            theme::card(ui, |ui| {
+                section_title(ui, "Aucun dossier");
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(
+                        "Aucun dossier configuré dans Syncthing. Utilise « Ajouter un dossier ».",
+                    )
+                    .weak(),
+                );
+            });
+        }
         return;
     }
     for dir in &snapshot.dirs {
-        folder_card(ui, dir, snapshot, accent, actions);
+        folder_card(ui, dir, snapshot, accent, actions, mgmt);
         ui.add_space(CARD_GAP);
     }
 }
@@ -480,8 +718,9 @@ fn folder_card(
     snapshot: &SessionSnapshot,
     accent: Color32,
     actions: &mut Vec<Action>,
+    mgmt: &mut Management,
 ) {
-    theme::card(ui, |ui| {
+    let response = theme::card_response(ui, |ui| {
         ui.horizontal(|ui| {
             ui.label(RichText::new(dir.display_name()).size(18.0).strong());
             badge(ui, &dir_status_label(dir), dir_status_color(dir, accent));
@@ -623,7 +862,13 @@ fn folder_card(
             if !dir.path.is_empty() && ui.button("Ouvrir le dossier").clicked() {
                 actions.push(Action::OpenFolder(dir.path.clone()));
             }
+            if ui.button("Modifier").clicked() {
+                mgmt.edit_folder(dir, false);
+            }
         });
+    });
+    response.response.container_context_menu(|ui| {
+        folder_context_menu(ui, dir, snapshot, actions, mgmt);
     });
 }
 
@@ -636,8 +881,19 @@ pub fn devices_ui(
     snapshot: Option<&SessionSnapshot>,
     accent: Color32,
     actions: &mut Vec<Action>,
+    mgmt: &mut Management,
 ) {
-    page_title(ui, "Appareils", "Appareils configurés dans Syncthing.");
+    let online = snapshot.map(|s| s.connected).unwrap_or(false);
+    if page_header(
+        ui,
+        "Appareils",
+        "Appareils configurés dans Syncthing.",
+        "Ajouter un appareil",
+        accent,
+        online,
+    ) {
+        mgmt.new_device();
+    }
     let Some(snapshot) = snapshot else {
         ui.label(RichText::new("En attente de Syncthing…").weak());
         return;
@@ -646,16 +902,27 @@ pub fn devices_ui(
         ui.label(RichText::new("Syncthing n'est pas connecté.").weak());
         return;
     }
+    if mgmt.device_editor.is_some() {
+        device_editor_ui(ui, snapshot, accent, actions, mgmt);
+        ui.add_space(CARD_GAP);
+    }
     if snapshot.devs.is_empty() {
-        theme::card(ui, |ui| {
-            section_title(ui, "Aucun appareil");
-            ui.add_space(4.0);
-            ui.label(RichText::new("Aucun appareil configuré dans Syncthing.").weak());
-        });
+        if mgmt.device_editor.is_none() {
+            theme::card(ui, |ui| {
+                section_title(ui, "Aucun appareil");
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(
+                        "Aucun appareil configuré dans Syncthing. Utilise « Ajouter un appareil ».",
+                    )
+                    .weak(),
+                );
+            });
+        }
         return;
     }
     for dev in &snapshot.devs {
-        device_card(ui, dev, &snapshot.my_id, accent, actions);
+        device_card(ui, dev, snapshot, accent, actions, mgmt);
         ui.add_space(CARD_GAP);
     }
 }
@@ -663,12 +930,13 @@ pub fn devices_ui(
 fn device_card(
     ui: &mut egui::Ui,
     dev: &Dev,
-    my_id: &str,
+    snapshot: &SessionSnapshot,
     accent: Color32,
     actions: &mut Vec<Action>,
+    mgmt: &mut Management,
 ) {
-    let own = dev.status == DevStatus::ThisDevice || dev.id == my_id;
-    theme::card(ui, |ui| {
+    let own = dev.status == DevStatus::ThisDevice || dev.id == snapshot.my_id;
+    let response = theme::card_response(ui, |ui| {
         ui.horizontal(|ui| {
             ui.label(RichText::new(dev.display_name()).size(18.0).strong());
             badge(ui, &dev_status_label(dev), dev_status_color(dev, accent));
@@ -732,7 +1000,7 @@ fn device_card(
         }
         if !own {
             ui.add_space(10.0);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 if dev.paused {
                     if ui.button("Reprendre").clicked() {
                         actions.push(Action::Session(Command::SetDevicePaused {
@@ -746,9 +1014,432 @@ fn device_card(
                         paused: true,
                     }));
                 }
+                if ui.button("Modifier").clicked() {
+                    mgmt.edit_device(dev, &snapshot.dirs, false);
+                }
             });
         }
     });
+    response.response.container_context_menu(|ui| {
+        device_context_menu(ui, dev, snapshot, actions, mgmt);
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Folder and device editors
+// ---------------------------------------------------------------------------
+
+/// Heading of a management page with an "add" button on the right.
+fn page_header(
+    ui: &mut egui::Ui,
+    title: &str,
+    subtitle: &str,
+    action: &str,
+    accent: Color32,
+    enabled: bool,
+) -> bool {
+    let mut clicked = false;
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            ui.label(RichText::new(title).size(24.0).strong());
+            ui.label(RichText::new(subtitle).size(13.5).weak());
+        });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let button = egui::Button::new(RichText::new(action).color(Color32::WHITE).strong())
+                .fill(accent)
+                .corner_radius(theme::CARD_RADIUS)
+                .min_size(egui::vec2(180.0, 34.0));
+            if ui.add_enabled(enabled, button).clicked() {
+                clicked = true;
+            }
+        });
+    });
+    ui.add_space(CARD_GAP);
+    clicked
+}
+
+fn dir_type_label(dir_type: DirType) -> &'static str {
+    match dir_type {
+        DirType::SendReceive => "Envoyer et recevoir",
+        DirType::SendOnly => "Envoyer seulement",
+        DirType::ReceiveOnly => "Recevoir seulement",
+        DirType::ReceiveEncrypted => "Recevoir chiffré",
+        DirType::Unknown => "Inconnu",
+    }
+}
+
+/// Checks the folder editor before a request is sent.
+fn folder_editor_error(editor: &FolderEditor, snapshot: &SessionSnapshot) -> Option<&'static str> {
+    let id = editor.id.trim();
+    if id.is_empty() {
+        return Some("L'identifiant du dossier est obligatoire.");
+    }
+    if editor.path.trim().is_empty() {
+        return Some("Le chemin du dossier est obligatoire.");
+    }
+    if editor.original_id.is_none() && snapshot.dirs.iter().any(|dir| dir.id == id) {
+        return Some("Un dossier avec cet identifiant existe déjà.");
+    }
+    None
+}
+
+fn folder_editor_ui(
+    ui: &mut egui::Ui,
+    snapshot: &SessionSnapshot,
+    accent: Color32,
+    actions: &mut Vec<Action>,
+    mgmt: &mut Management,
+) {
+    let Some(editor) = mgmt.folder_editor.as_mut() else {
+        return;
+    };
+    let editing = editor.original_id.is_some();
+    let mut save = false;
+    let mut close = false;
+    let mut confirm_delete = false;
+    let mut cancel_delete = false;
+    let mut delete = false;
+    theme::card(ui, |ui| {
+        section_title(
+            ui,
+            if editing {
+                "Modifier le dossier"
+            } else {
+                "Nouveau dossier"
+            },
+        );
+        ui.add_space(2.0);
+        ui.label(
+            RichText::new(
+                "Un dossier est partagé avec les appareils cochés. Cet appareil en fait toujours partie.",
+            )
+            .size(13.0)
+            .weak(),
+        );
+        ui.add_space(10.0);
+        if editing {
+            form_row(ui, "Identifiant", |ui| {
+                ui.label(RichText::new(&editor.id).strong());
+            });
+        } else {
+            form_text(ui, "Identifiant", &mut editor.id);
+            hint(ui, "Identifiant unique du dossier, par exemple « photos ».");
+        }
+        form_text(ui, "Nom affiché", &mut editor.label);
+        hint(ui, "Vide = l'identifiant est affiché.");
+        form_text(ui, "Chemin", &mut editor.path);
+        hint(ui, "Dossier sur cet appareil, par exemple C:\\Users\\moi\\Documents.");
+        form_row(ui, "Type", |ui| {
+            egui::ComboBox::from_id_salt("folder_editor_type")
+                .selected_text(dir_type_label(editor.dir_type))
+                .show_ui(ui, |ui| {
+                    for dir_type in [
+                        DirType::SendReceive,
+                        DirType::SendOnly,
+                        DirType::ReceiveOnly,
+                        DirType::ReceiveEncrypted,
+                    ] {
+                        ui.selectable_value(
+                            &mut editor.dir_type,
+                            dir_type,
+                            dir_type_label(dir_type),
+                        );
+                    }
+                });
+        });
+        form_row(ui, "Partager avec", |ui| {
+            ui.vertical(|ui| {
+                let remote: Vec<&Dev> = snapshot
+                    .devs
+                    .iter()
+                    .filter(|dev| dev.status != DevStatus::ThisDevice && dev.id != snapshot.my_id)
+                    .collect();
+                if remote.is_empty() {
+                    ui.label(
+                        RichText::new("Aucun appareil distant configuré. Ajoute un appareil dans la page Appareils.")
+                            .weak(),
+                    );
+                }
+                for dev in remote {
+                    let mut checked = editor.shared_devices.contains(&dev.id);
+                    if ui
+                        .checkbox(
+                            &mut checked,
+                            format!("{} ({})", dev.display_name(), short_id(&dev.id)),
+                        )
+                        .changed()
+                    {
+                        if checked {
+                            editor.shared_devices.insert(dev.id.clone());
+                        } else {
+                            editor.shared_devices.remove(&dev.id);
+                        }
+                    }
+                }
+            });
+        });
+        if let Some(error) = &editor.error {
+            ui.add_space(4.0);
+            ui.label(RichText::new(error).color(theme::ERROR));
+        }
+        if editor.confirm_delete {
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new(
+                    "Supprimer ce dossier de Syncthing ? Les fichiers sur le disque ne sont pas supprimés.",
+                )
+                .color(theme::ERROR),
+            );
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .add_enabled(!editor.saving, egui::Button::new("Supprimer définitivement"))
+                    .clicked()
+                {
+                    delete = true;
+                }
+                if ui.button("Annuler la suppression").clicked() {
+                    cancel_delete = true;
+                }
+            });
+        } else {
+            ui.add_space(10.0);
+            ui.horizontal_wrapped(|ui| {
+                let save_button =
+                    egui::Button::new(RichText::new("Enregistrer").color(Color32::WHITE).strong())
+                        .fill(accent)
+                        .corner_radius(theme::CARD_RADIUS)
+                        .min_size(egui::vec2(120.0, 34.0));
+                if ui.add_enabled(!editor.saving, save_button).clicked() {
+                    save = true;
+                }
+                if ui
+                    .add_enabled(!editor.saving, egui::Button::new("Annuler"))
+                    .clicked()
+                {
+                    close = true;
+                }
+                if editing
+                    && ui
+                        .add_enabled(
+                            !editor.saving,
+                            egui::Button::new(
+                                RichText::new("Supprimer le dossier").color(theme::ERROR),
+                            ),
+                        )
+                        .clicked()
+                {
+                    confirm_delete = true;
+                }
+                if editor.saving {
+                    ui.add(egui::Spinner::new());
+                    ui.label(RichText::new("Enregistrement…").weak());
+                }
+            });
+        }
+    });
+    let Some(editor) = mgmt.folder_editor.as_mut() else {
+        return;
+    };
+    if cancel_delete {
+        editor.confirm_delete = false;
+    }
+    if confirm_delete {
+        editor.confirm_delete = true;
+    }
+    if save {
+        match folder_editor_error(editor, snapshot) {
+            Some(message) => editor.error = Some(message.to_string()),
+            None => {
+                editor.error = None;
+                editor.saving = true;
+                actions.push(Action::Session(Command::SaveFolder(editor.draft())));
+            }
+        }
+    }
+    if delete {
+        editor.saving = true;
+        actions.push(Action::Session(Command::DeleteFolder {
+            folder: editor.id.clone(),
+        }));
+    }
+    if close {
+        mgmt.folder_editor = None;
+    }
+}
+
+/// Checks the device editor before a request is sent.
+fn device_editor_error(editor: &DeviceEditor, snapshot: &SessionSnapshot) -> Option<&'static str> {
+    let id = editor.id.trim();
+    if id.is_empty() {
+        return Some("L'identifiant de l'appareil est obligatoire.");
+    }
+    if id == snapshot.my_id {
+        return Some("Cet identifiant est celui de cet appareil.");
+    }
+    if editor.original_id.is_none() && snapshot.devs.iter().any(|dev| dev.id == id) {
+        return Some("Un appareil avec cet identifiant existe déjà.");
+    }
+    None
+}
+
+fn device_editor_ui(
+    ui: &mut egui::Ui,
+    snapshot: &SessionSnapshot,
+    accent: Color32,
+    actions: &mut Vec<Action>,
+    mgmt: &mut Management,
+) {
+    let Some(editor) = mgmt.device_editor.as_mut() else {
+        return;
+    };
+    let editing = editor.original_id.is_some();
+    let mut save = false;
+    let mut close = false;
+    let mut confirm_delete = false;
+    let mut cancel_delete = false;
+    let mut delete = false;
+    theme::card(ui, |ui| {
+        section_title(
+            ui,
+            if editing {
+                "Modifier l'appareil"
+            } else {
+                "Nouvel appareil"
+            },
+        );
+        ui.add_space(2.0);
+        ui.label(
+            RichText::new("Un appareil distant échange les dossiers cochés avec cet appareil.")
+                .size(13.0)
+                .weak(),
+        );
+        ui.add_space(10.0);
+        if editing {
+            form_row(ui, "Identifiant", |ui| {
+                ui.label(RichText::new(&editor.id).strong());
+            });
+        } else {
+            form_text(ui, "Identifiant", &mut editor.id);
+            hint(
+                ui,
+                "Identifiant de l'appareil à ajouter (visible dans Syncthing sur l'autre appareil).",
+            );
+        }
+        form_text(ui, "Nom", &mut editor.name);
+        form_text(ui, "Adresses", &mut editor.addresses);
+        hint(
+            ui,
+            "« dynamic » pour la découverte automatique, ou des adresses séparées par des virgules (host:port).",
+        );
+        form_row(ui, "Partager les dossiers", |ui| {
+            ui.vertical(|ui| {
+                if snapshot.dirs.is_empty() {
+                    ui.label(RichText::new("Aucun dossier configuré.").weak());
+                }
+                for dir in &snapshot.dirs {
+                    let mut checked = editor.shared_folders.contains(&dir.id);
+                    if ui
+                        .checkbox(&mut checked, format!("{} ({})", dir.display_name(), dir.id))
+                        .changed()
+                    {
+                        if checked {
+                            editor.shared_folders.insert(dir.id.clone());
+                        } else {
+                            editor.shared_folders.remove(&dir.id);
+                        }
+                    }
+                }
+            });
+        });
+        if let Some(error) = &editor.error {
+            ui.add_space(4.0);
+            ui.label(RichText::new(error).color(theme::ERROR));
+        }
+        if editor.confirm_delete {
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new(
+                    "Supprimer cet appareil de Syncthing ? Il est retiré de tous les partages. Les fichiers locaux ne sont pas supprimés.",
+                )
+                .color(theme::ERROR),
+            );
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .add_enabled(!editor.saving, egui::Button::new("Supprimer définitivement"))
+                    .clicked()
+                {
+                    delete = true;
+                }
+                if ui.button("Annuler la suppression").clicked() {
+                    cancel_delete = true;
+                }
+            });
+        } else {
+            ui.add_space(10.0);
+            ui.horizontal_wrapped(|ui| {
+                let save_button =
+                    egui::Button::new(RichText::new("Enregistrer").color(Color32::WHITE).strong())
+                        .fill(accent)
+                        .corner_radius(theme::CARD_RADIUS)
+                        .min_size(egui::vec2(120.0, 34.0));
+                if ui.add_enabled(!editor.saving, save_button).clicked() {
+                    save = true;
+                }
+                if ui
+                    .add_enabled(!editor.saving, egui::Button::new("Annuler"))
+                    .clicked()
+                {
+                    close = true;
+                }
+                if editing
+                    && ui
+                        .add_enabled(
+                            !editor.saving,
+                            egui::Button::new(
+                                RichText::new("Supprimer l'appareil").color(theme::ERROR),
+                            ),
+                        )
+                        .clicked()
+                {
+                    confirm_delete = true;
+                }
+                if editor.saving {
+                    ui.add(egui::Spinner::new());
+                    ui.label(RichText::new("Enregistrement…").weak());
+                }
+            });
+        }
+    });
+    let Some(editor) = mgmt.device_editor.as_mut() else {
+        return;
+    };
+    if cancel_delete {
+        editor.confirm_delete = false;
+    }
+    if confirm_delete {
+        editor.confirm_delete = true;
+    }
+    if save {
+        match device_editor_error(editor, snapshot) {
+            Some(message) => editor.error = Some(message.to_string()),
+            None => {
+                editor.error = None;
+                editor.saving = true;
+                actions.push(Action::Session(Command::SaveDevice(editor.draft())));
+            }
+        }
+    }
+    if delete {
+        editor.saving = true;
+        actions.push(Action::Session(Command::DeleteDevice {
+            device: editor.id.clone(),
+        }));
+    }
+    if close {
+        mgmt.device_editor = None;
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -863,6 +1554,17 @@ pub fn journal_ui(
                 {
                     actions.push(Action::Session(Command::FetchLog));
                 }
+                if ui
+                    .add_enabled(!log.is_empty(), egui::Button::new("Copier tout"))
+                    .clicked()
+                {
+                    let text = log
+                        .iter()
+                        .map(log_line_text)
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    ui.ctx().copy_text(text);
+                }
                 if loading {
                     ui.add(egui::Spinner::new());
                 }
@@ -882,29 +1584,36 @@ pub fn journal_ui(
         }
         for entry in log.iter().rev().take(500) {
             let (level, color) = log_level(entry.level);
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(log_time(&entry.when))
-                        .size(12.0)
-                        .weak()
-                        .monospace(),
-                );
-                ui.label(
-                    RichText::new(level)
-                        .size(11.5)
-                        .color(color)
-                        .strong()
-                        .monospace(),
-                );
-                if !entry.logger_name.is_empty() {
+            let line = log_line_text(entry);
+            let response = ui
+                .horizontal(|ui| {
                     ui.label(
-                        RichText::new(&entry.logger_name)
+                        RichText::new(log_time(&entry.when))
                             .size(12.0)
                             .weak()
                             .monospace(),
                     );
-                }
-                ui.label(RichText::new(&entry.message).size(13.5));
+                    ui.label(
+                        RichText::new(level)
+                            .size(11.5)
+                            .color(color)
+                            .strong()
+                            .monospace(),
+                    );
+                    if !entry.logger_name.is_empty() {
+                        ui.label(
+                            RichText::new(&entry.logger_name)
+                                .size(12.0)
+                                .weak()
+                                .monospace(),
+                        );
+                    }
+                    ui.label(RichText::new(&entry.message).size(13.5));
+                })
+                .response;
+            response.container_context_menu(|ui| {
+                copy_item(ui, "Copier le message", &entry.message);
+                copy_item(ui, "Copier la ligne", &line);
             });
         }
     });
@@ -923,6 +1632,126 @@ fn log_time(when: &str) -> String {
     match parse_time(when) {
         Some(time) => time.format("%H:%M:%S").to_string(),
         None => when.chars().take(8).collect(),
+    }
+}
+
+/// One log line as plain text, for the clipboard.
+fn log_line_text(entry: &LogEntry) -> String {
+    let (level, _) = log_level(entry.level);
+    let mut line = format!("{} {}", log_time(&entry.when), level);
+    if !entry.logger_name.is_empty() {
+        line.push(' ');
+        line.push_str(&entry.logger_name);
+    }
+    line.push(' ');
+    line.push_str(&entry.message);
+    line
+}
+
+// ---------------------------------------------------------------------------
+// Right-click menus
+// ---------------------------------------------------------------------------
+
+/// Menu entry that copies `text` and closes the menu.
+fn copy_item(ui: &mut egui::Ui, label: &str, text: &str) {
+    if ui.button(label).clicked() {
+        ui.ctx().copy_text(text.to_string());
+        ui.close();
+    }
+}
+
+fn folder_context_menu(
+    ui: &mut egui::Ui,
+    dir: &Dir,
+    snapshot: &SessionSnapshot,
+    actions: &mut Vec<Action>,
+    mgmt: &mut Management,
+) {
+    if ui.button("Analyser maintenant").clicked() {
+        actions.push(Action::Session(Command::Rescan {
+            folder: dir.id.clone(),
+        }));
+        ui.close();
+    }
+    let pause_label = if dir.paused {
+        "Reprendre"
+    } else {
+        "Mettre en pause"
+    };
+    if ui.button(pause_label).clicked() {
+        actions.push(Action::Session(Command::SetFolderPaused {
+            folder: dir.id.clone(),
+            paused: !dir.paused,
+        }));
+        ui.close();
+    }
+    if !dir.path.is_empty() && ui.button("Ouvrir le dossier").clicked() {
+        actions.push(Action::OpenFolder(dir.path.clone()));
+        ui.close();
+    }
+    ui.separator();
+    if ui.button("Modifier le dossier…").clicked() {
+        mgmt.edit_folder(dir, false);
+        ui.close();
+    }
+    if ui.button("Supprimer le dossier…").clicked() {
+        mgmt.edit_folder(dir, true);
+        ui.close();
+    }
+    ui.separator();
+    copy_item(ui, "Copier le nom", dir.display_name());
+    copy_item(ui, "Copier l'ID", &dir.id);
+    if !dir.path.is_empty() {
+        copy_item(ui, "Copier le chemin", &dir.path);
+    }
+    ui.separator();
+    if ui.button("Ouvrir l'interface web").clicked() {
+        actions.push(Action::OpenWebGui(snapshot.url.clone()));
+        ui.close();
+    }
+}
+
+fn device_context_menu(
+    ui: &mut egui::Ui,
+    dev: &Dev,
+    snapshot: &SessionSnapshot,
+    actions: &mut Vec<Action>,
+    mgmt: &mut Management,
+) {
+    let own = dev.status == DevStatus::ThisDevice || dev.id == snapshot.my_id;
+    if !own {
+        let pause_label = if dev.paused {
+            "Reprendre"
+        } else {
+            "Mettre en pause"
+        };
+        if ui.button(pause_label).clicked() {
+            actions.push(Action::Session(Command::SetDevicePaused {
+                device: dev.id.clone(),
+                paused: !dev.paused,
+            }));
+            ui.close();
+        }
+        ui.separator();
+        if ui.button("Modifier l'appareil…").clicked() {
+            mgmt.edit_device(dev, &snapshot.dirs, false);
+            ui.close();
+        }
+        if ui.button("Supprimer l'appareil…").clicked() {
+            mgmt.edit_device(dev, &snapshot.dirs, true);
+            ui.close();
+        }
+        ui.separator();
+    }
+    copy_item(ui, "Copier le nom", dev.display_name());
+    copy_item(ui, "Copier l'ID", &dev.id);
+    if !dev.connection_address.is_empty() {
+        copy_item(ui, "Copier l'adresse", &dev.connection_address);
+    }
+    ui.separator();
+    if ui.button("Ouvrir l'interface web").clicked() {
+        actions.push(Action::OpenWebGui(snapshot.url.clone()));
+        ui.close();
     }
 }
 
@@ -1095,13 +1924,7 @@ trait DirTypeLabel {
 
 impl DirTypeLabel for Dir {
     fn dir_type_label_fr(&self) -> &'static str {
-        match self.dir_type {
-            DirType::SendReceive => "Envoyer et recevoir",
-            DirType::SendOnly => "Envoyer seulement",
-            DirType::ReceiveOnly => "Recevoir seulement",
-            DirType::ReceiveEncrypted => "Recevoir chiffré",
-            DirType::Unknown => "Inconnu",
-        }
+        dir_type_label(self.dir_type)
     }
 }
 
@@ -1180,5 +2003,56 @@ mod tests {
         assert_eq!(short_id("ABCDEFG"), "ABCDEFG");
         assert_eq!(log_level(3).0, "ERREUR");
         assert_eq!(log_level(1).0, "INFO");
+        assert_eq!(
+            log_line_text(&LogEntry {
+                when: "2026-12-30T18:00:00Z".to_string(),
+                message: "prêt".to_string(),
+                level: 2,
+                logger_name: "main".to_string(),
+            }),
+            "18:00:00 AVERT. main prêt"
+        );
+    }
+
+    #[test]
+    fn folder_and_device_editors_build_drafts() {
+        let dir = Dir {
+            id: "docs".to_string(),
+            label: "Documents".to_string(),
+            path: "/tmp/docs".to_string(),
+            dir_type: DirType::SendOnly,
+            device_ids: vec!["REMOTE".to_string()],
+            ..Default::default()
+        };
+        let editor = FolderEditor::from_dir(&dir);
+        let draft = editor.draft();
+        assert_eq!(draft.original_id.as_deref(), Some("docs"));
+        assert_eq!(draft.dir_type, "sendonly");
+        assert_eq!(draft.shared_devices, vec!["REMOTE".to_string()]);
+
+        let dev = Dev {
+            id: "REMOTE".to_string(),
+            name: "Portable".to_string(),
+            addresses: vec!["dynamic".to_string(), "192.168.1.2:22000".to_string()],
+            ..Default::default()
+        };
+        let editor = DeviceEditor::from_dev(&dev, &[dir]);
+        let draft = editor.draft();
+        assert_eq!(draft.original_id.as_deref(), Some("REMOTE"));
+        assert_eq!(draft.name, "Portable");
+        assert_eq!(
+            draft.addresses,
+            vec!["dynamic".to_string(), "192.168.1.2:22000".to_string()]
+        );
+        assert_eq!(draft.shared_folders, vec!["docs".to_string()]);
+        assert_eq!(
+            split_addresses("dynamic, 10.0.0.2:22000; localhost"),
+            vec!["dynamic", "10.0.0.2:22000", "localhost"]
+        );
+
+        let new_folder = FolderEditor::new();
+        assert_eq!(new_folder.draft().dir_type, "sendreceive");
+        assert_eq!(new_folder.draft().original_id, None);
+        assert_eq!(DeviceEditor::new().draft().addresses, vec!["dynamic".to_string()]);
     }
 }

@@ -163,6 +163,19 @@ where
     Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
 }
 
+/// Percent-encodes one path segment (folder and device IDs in config routes).
+fn encode_segment(segment: &str) -> String {
+    let mut out = String::with_capacity(segment.len());
+    for byte in segment.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
 fn deserialize_log_level<'de, D>(deserializer: D) -> std::result::Result<i32, D::Error>
 where
     D: Deserializer<'de>,
@@ -537,6 +550,20 @@ impl SyncthingClient {
             .map(|_| ())
     }
 
+    async fn patch(&self, path: &str, body: Value) -> Result<()> {
+        let url = self.endpoint(path, self.flavor());
+        self.send(Method::PATCH, &url, &[], Some(body), self.request_timeout)
+            .await
+            .map(|_| ())
+    }
+
+    async fn delete(&self, path: &str) -> Result<()> {
+        let url = self.endpoint(path, self.flavor());
+        self.send(Method::DELETE, &url, &[], None, self.request_timeout)
+            .await
+            .map(|_| ())
+    }
+
     // --- system ---------------------------------------------------------
 
     /// `GET system/status`
@@ -569,6 +596,48 @@ impl SyncthingClient {
         self.send(method, &url, &[], Some(config.clone()), self.request_timeout)
             .await
             .map(|_| ())
+    }
+
+    /// `POST config/folders`: adds a folder. Syncthing fills the missing fields
+    /// from its default folder, so only the edited fields are sent.
+    pub async fn add_folder(&self, folder: &Value) -> Result<()> {
+        let url = self.endpoint("config/folders", self.flavor());
+        self.send(Method::POST, &url, &[], Some(folder.clone()), self.request_timeout)
+            .await
+            .map(|_| ())
+    }
+
+    /// `PATCH config/folders/{id}`: changes only the given fields of a folder.
+    pub async fn update_folder(&self, id: &str, changes: &Value) -> Result<()> {
+        self.patch(&format!("config/folders/{}", encode_segment(id)), changes.clone())
+            .await
+    }
+
+    /// `DELETE config/folders/{id}`: removes the folder from the Syncthing config.
+    pub async fn delete_folder(&self, id: &str) -> Result<()> {
+        self.delete(&format!("config/folders/{}", encode_segment(id)))
+            .await
+    }
+
+    /// `POST config/devices`: adds a device. Syncthing fills the missing fields
+    /// from its default device.
+    pub async fn add_device(&self, device: &Value) -> Result<()> {
+        let url = self.endpoint("config/devices", self.flavor());
+        self.send(Method::POST, &url, &[], Some(device.clone()), self.request_timeout)
+            .await
+            .map(|_| ())
+    }
+
+    /// `PATCH config/devices/{id}`: changes only the given fields of a device.
+    pub async fn update_device(&self, id: &str, changes: &Value) -> Result<()> {
+        self.patch(&format!("config/devices/{}", encode_segment(id)), changes.clone())
+            .await
+    }
+
+    /// `DELETE config/devices/{id}`: removes the device from the Syncthing config.
+    pub async fn delete_device(&self, id: &str) -> Result<()> {
+        self.delete(&format!("config/devices/{}", encode_segment(id)))
+            .await
     }
 
     /// `GET system/connections`
@@ -790,5 +859,15 @@ mod tests {
         // Syncthing v2 sends null when no line is available yet.
         let empty: SystemLogResponse = serde_json::from_value(json!({"messages": null})).unwrap();
         assert!(empty.messages.is_empty());
+    }
+
+    #[test]
+    fn config_ids_are_encoded_in_routes() {
+        assert_eq!(encode_segment("docs"), "docs");
+        assert_eq!(encode_segment("mes docs/2026"), "mes%20docs%2F2026");
+        assert_eq!(
+            encode_segment("AAAA-BBBB-CCCC-DDDD"),
+            "AAAA-BBBB-CCCC-DDDD"
+        );
     }
 }

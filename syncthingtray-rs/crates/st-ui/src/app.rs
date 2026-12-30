@@ -55,7 +55,7 @@ pub enum Screen {
 
 /// Page of the main interface.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Page {
+pub enum Page {
     Overview,
     Folders,
     Devices,
@@ -106,6 +106,8 @@ pub struct StApp {
     /// Native window theme last sent to the shell.
     window_theme: Option<egui::SystemTheme>,
     notice: Option<(String, bool)>,
+    /// Inline editors of folders and devices, plus page changes from menus.
+    management: dashboard::Management,
 }
 
 impl StApp {
@@ -138,6 +140,7 @@ impl StApp {
             show_password: false,
             window_theme: None,
             notice: None,
+            management: dashboard::Management::default(),
         }
     }
 
@@ -175,8 +178,13 @@ impl StApp {
                 }
                 SessionUpdate::Notice { text, ok } => {
                     self.log_loading = false;
+                    if !ok {
+                        // The folder or device editor stays open for correction.
+                        self.management.editor_failed(&text);
+                    }
                     self.notice = Some((text, ok));
                 }
+                SessionUpdate::EditorDone => self.management.editor_done(),
             },
         }
     }
@@ -281,9 +289,27 @@ impl StApp {
         }
         let before = actions.len();
         match self.page {
-            Page::Overview => dashboard::overview_ui(ui, self.session.as_deref(), accent, actions),
-            Page::Folders => dashboard::folders_ui(ui, self.session.as_deref(), accent, actions),
-            Page::Devices => dashboard::devices_ui(ui, self.session.as_deref(), accent, actions),
+            Page::Overview => dashboard::overview_ui(
+                ui,
+                self.session.as_deref(),
+                accent,
+                actions,
+                &mut self.management,
+            ),
+            Page::Folders => dashboard::folders_ui(
+                ui,
+                self.session.as_deref(),
+                accent,
+                actions,
+                &mut self.management,
+            ),
+            Page::Devices => dashboard::devices_ui(
+                ui,
+                self.session.as_deref(),
+                accent,
+                actions,
+                &mut self.management,
+            ),
             Page::Journal => dashboard::journal_ui(
                 ui,
                 self.session.as_deref(),
@@ -302,6 +328,11 @@ impl StApp {
         if self.page != Page::Settings {
             self.notice_ui(ui);
         }
+        // A context menu asked to show the page of an editor.
+        if let Some(page) = self.management.goto.take() {
+            self.page = page;
+            self.notice = None;
+        }
     }
 
     // --- wizard ---------------------------------------------------------
@@ -311,6 +342,7 @@ impl StApp {
         self.wizard_step = WizardStep::Welcome;
         self.test = TestState::Idle;
         self.notice = None;
+        self.management = dashboard::Management::default();
     }
 
     /// Runs the detection and goes to the connection step.
@@ -366,6 +398,7 @@ impl StApp {
         self.settings_draft = self.settings.clone();
         self.screen = Screen::Main;
         self.page = Page::Overview;
+        self.management = dashboard::Management::default();
         self.save_settings();
     }
 
@@ -870,7 +903,7 @@ fn card_title(ui: &mut egui::Ui, text: &str) {
 
 /// One label / control line of the settings tables: the label is in a fixed
 /// left column, the control takes the remaining width.
-fn form_row<R>(
+pub(crate) fn form_row<R>(
     ui: &mut egui::Ui,
     label: &str,
     add_control: impl FnOnce(&mut egui::Ui) -> R,
@@ -891,7 +924,7 @@ fn form_row<R>(
     result.expect("form row draw")
 }
 
-fn form_text(ui: &mut egui::Ui, label: &str, value: &mut String) -> bool {
+pub(crate) fn form_text(ui: &mut egui::Ui, label: &str, value: &mut String) -> bool {
     form_row(ui, label, |ui| {
         ui.add(egui::TextEdit::singleline(value).desired_width(ui.available_width()))
             .changed()
@@ -1095,7 +1128,7 @@ fn launcher_cards_ui(ui: &mut egui::Ui, settings: &mut AppSettings) -> (bool, bo
     (find, start)
 }
 
-fn hint(ui: &mut egui::Ui, text: &str) {
+pub(crate) fn hint(ui: &mut egui::Ui, text: &str) {
     ui.label(RichText::new(text).size(12.5).weak());
 }
 
@@ -1495,6 +1528,35 @@ mod tests {
         // The connection error is shown in the log page state, not lost.
         app.page = Page::Overview;
         let _ = draw_frame(&mut app);
+
+        // Folder and device editors draw, including the delete confirmation.
+        // Restore a connected snapshot (the offline loop cleared the folders).
+        let snapshot = sample_snapshot();
+        app.handle(Message::Session(SessionUpdate::Snapshot(Box::new(
+            snapshot.clone(),
+        ))));
+        let sample_dir = snapshot.dirs[0].clone();
+        app.page = Page::Folders;
+        app.management.edit_folder(&sample_dir, false);
+        draw_frame(&mut app);
+        app.management.edit_folder(&sample_dir, true);
+        draw_frame(&mut app);
+        app.management.new_folder();
+        draw_frame(&mut app);
+        let remote = snapshot
+            .devs
+            .iter()
+            .find(|dev| dev.id == "REMOTE-ID-1234567890")
+            .unwrap()
+            .clone();
+        app.page = Page::Devices;
+        app.management.edit_device(&remote, &snapshot.dirs, false);
+        draw_frame(&mut app);
+        app.management.edit_device(&remote, &snapshot.dirs, true);
+        draw_frame(&mut app);
+        app.management.new_device();
+        draw_frame(&mut app);
+        app.management.editor_done();
 
         let _ = std::fs::remove_dir_all(&dir);
     }
