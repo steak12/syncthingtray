@@ -1103,14 +1103,34 @@ pub fn editors_ui(
     }
 }
 
+// Content height and visible height of the last modal of this kind drawn on
+// this thread. Filled only in tests.
+#[cfg(test)]
+thread_local! {
+    static MODAL_SIZES: std::cell::RefCell<Vec<(String, f32, f32)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+pub(crate) fn modal_sizes() -> Vec<(String, f32, f32)> {
+    MODAL_SIZES.with(|sizes| sizes.borrow().clone())
+}
+
+#[cfg(test)]
+pub(crate) fn clear_modal_sizes() {
+    MODAL_SIZES.with(|sizes| sizes.borrow_mut().clear());
+}
+
 /// Frame and backdrop shared by the folder, device and device ID windows.
-/// The window takes most of the available width so the forms fit without a
-/// scrollbar; it scrolls only when the screen is too small.
+/// The window takes most of the available width and, when `fill` is true, the
+/// whole available height so the form fits without a scrollbar. It scrolls
+/// only when the screen is too small for the form.
 /// Returns the content height and the visible height, used by the tests.
 fn editor_modal(
     ctx: &egui::Context,
     id: &str,
     accent: Color32,
+    fill: bool,
     add_contents: impl FnOnce(&mut egui::Ui),
 ) -> (f32, f32) {
     let frame = egui::Frame::popup(&ctx.global_style())
@@ -1131,15 +1151,27 @@ fn editor_modal(
         .frame(frame)
         .show(ctx, |ui| {
             ui.set_width(width);
+            if fill {
+                // Tighter spacing keeps the form short and easy to read.
+                ui.spacing_mut().item_spacing.y = 5.0;
+                ui.spacing_mut().button_padding = egui::vec2(8.0, 3.0);
+            }
             egui::ScrollArea::vertical()
-                .auto_shrink([false, true])
+                .auto_shrink([false, !fill])
                 .max_height(max_height)
                 .show(ui, add_contents)
         });
-    (
+    let result = (
         response.inner.content_size.y,
         response.inner.inner_rect.height(),
-    )
+    );
+    #[cfg(test)]
+    MODAL_SIZES.with(|sizes| {
+        sizes
+            .borrow_mut()
+            .push((id.to_string(), result.0, result.1));
+    });
+    result
 }
 
 /// Generates the ID of a new folder (the share ID), in the same style as the
@@ -1266,7 +1298,7 @@ fn folder_editor_ui(
     let mut cancel_create = false;
     let mut delete = false;
     let mut path_changed = false;
-    editor_modal(ctx, "folder_editor", accent, |ui| {
+    editor_modal(ctx, "folder_editor", accent, true, |ui| {
         section_title(
             ui,
             if editing {
@@ -1283,19 +1315,25 @@ fn folder_editor_ui(
             .size(13.0)
             .weak(),
         );
-        ui.add_space(10.0);
+        ui.add_space(6.0);
         // The folder ID is the share ID, generated automatically like in the
         // Syncthing web interface; the user does not type it.
         form_row(ui, "Identifiant", |ui| {
-            ui.label(RichText::new(&editor.id).strong().monospace());
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(&editor.id).strong().monospace());
+                ui.label(
+                    RichText::new("ID du partage, généré automatiquement.")
+                        .size(12.5)
+                        .weak(),
+                );
+            });
         });
-        hint(ui, "ID du partage, généré automatiquement.");
         form_text(ui, "Nom affiché", &mut editor.label);
         hint(ui, "Vide = l'identifiant est affiché.");
         path_changed = form_text(ui, "Chemin", &mut editor.path);
         hint(
             ui,
-            "Chemin complet (C:\\Users\\Morgan\\Documents) ou ~ pour ton dossier personnel (~/Sync/Documents). Si le dossier n'existe pas, l'application demande avant de le créer.",
+            "Chemin complet (C:\\Users\\Morgan\\Documents) ou ~ pour ton dossier personnel (~/Sync/Documents).",
         );
         form_row(ui, "Type", |ui| {
             egui::ComboBox::from_id_salt("folder_editor_type")
@@ -1331,7 +1369,7 @@ fn folder_editor_ui(
             // screen when many devices are configured.
             egui::Grid::new("folder_editor_devices")
                 .num_columns(2)
-                .spacing([28.0, 6.0])
+                .spacing([28.0, 3.0])
                 .show(ui, |ui| {
                     for (index, dev) in remote.iter().enumerate() {
                         let mut checked = editor.shared_devices.contains(&dev.id);
@@ -1405,7 +1443,7 @@ fn folder_editor_ui(
                 }
             });
         } else {
-            ui.add_space(10.0);
+            ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
                 let save_button =
                     egui::Button::new(RichText::new("Enregistrer").color(Color32::WHITE).strong())
@@ -1541,7 +1579,7 @@ fn device_editor_ui(
     let mut confirm_delete = false;
     let mut cancel_delete = false;
     let mut delete = false;
-    editor_modal(ctx, "device_editor", accent, |ui| {
+    editor_modal(ctx, "device_editor", accent, true, |ui| {
         section_title(
             ui,
             if editing {
@@ -1556,7 +1594,7 @@ fn device_editor_ui(
                 .size(13.0)
                 .weak(),
         );
-        ui.add_space(10.0);
+        ui.add_space(6.0);
         if editing {
             form_row(ui, "Identifiant", |ui| {
                 ui.label(RichText::new(&editor.id).strong().monospace());
@@ -1565,7 +1603,7 @@ fn device_editor_ui(
             form_text(ui, "Identifiant", &mut editor.id);
             hint(
                 ui,
-                "ID de l'autre appareil, généré lors de l'association des deux appareils. Affiche le tien avec « Identifiant de l'appareil » en haut à droite.",
+                "ID de l'autre appareil. Affiche le tien avec « Identifiant de l'appareil » en haut à droite.",
             );
         }
         form_text(ui, "Nom", &mut editor.name);
@@ -1580,7 +1618,7 @@ fn device_editor_ui(
             }
             egui::Grid::new("device_editor_folders")
                 .num_columns(2)
-                .spacing([28.0, 6.0])
+                .spacing([28.0, 3.0])
                 .show(ui, |ui| {
                     for (index, dir) in snapshot.dirs.iter().enumerate() {
                         let mut checked = editor.shared_folders.contains(&dir.id);
@@ -1721,7 +1759,7 @@ fn device_id_ui(
     let copied = mgmt.device_id_copied;
     let mut close = false;
     let mut copy = false;
-    editor_modal(ctx, "device_id", accent, |ui| {
+    editor_modal(ctx, "device_id", accent, false, |ui| {
         section_title(ui, &title);
         ui.add_space(8.0);
         if id.is_empty() {
@@ -2468,7 +2506,7 @@ mod tests {
         for _ in 0..3 {
             let mut output = ctx.run_ui(input.clone(), |ui| {
                 let ui_ctx = ui.ctx().clone();
-                sizes = editor_modal(&ui_ctx, "test_modal", Color32::GRAY, |ui| {
+                sizes = editor_modal(&ui_ctx, "test_modal", Color32::GRAY, true, |ui| {
                     // A form as tall as the folder editor.
                     for _ in 0..30 {
                         ui.label("Ligne du formulaire");

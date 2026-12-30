@@ -1647,6 +1647,73 @@ mod tests {
     }
 
     #[test]
+    fn editor_windows_show_their_whole_form() {
+        let dir = temp_dir("fit");
+        let mut app = StApp::new(dir.join("settings.toml"), dir.join("st-desktop"));
+        app.detect_and_continue();
+        app.finish_wizard();
+        draw_frame(&mut app);
+        let mut snapshot = sample_snapshot();
+        // Several remote devices and folders: the lists grow and the form
+        // must still fit on a 1040x720 screen.
+        let template_dev = snapshot
+            .devs
+            .iter()
+            .find(|dev| dev.id == "REMOTE-ID-1234567890")
+            .unwrap()
+            .clone();
+        for index in 0..5 {
+            let mut dev = template_dev.clone();
+            dev.id = format!("REMOTE-ID-{index}");
+            dev.name = format!("Appareil {index}");
+            snapshot.devs.push(dev);
+        }
+        let template_dir = snapshot.dirs[0].clone();
+        for index in 0..5 {
+            let mut folder = template_dir.clone();
+            folder.id = format!("dossier{index}");
+            folder.label = format!("Dossier {index}");
+            snapshot.dirs.push(folder);
+        }
+        app.handle(Message::Session(SessionUpdate::Snapshot(Box::new(
+            snapshot.clone(),
+        ))));
+
+        let check = |app: &mut StApp, id: &str| {
+            dashboard::clear_modal_sizes();
+            draw_frame(app);
+            draw_frame(app);
+            let sizes = dashboard::modal_sizes();
+            let (_, content, visible) = sizes
+                .iter()
+                .rev()
+                .find(|(kind, _, _)| kind == id)
+                .unwrap_or_else(|| panic!("{id} not drawn: {sizes:?}"));
+            assert!(
+                *content <= *visible + 0.5,
+                "{id} scrolls: content {content} > visible {visible}"
+            );
+            assert!(*visible > 500.0, "{id} too short: {visible}");
+        };
+
+        app.page = Page::Folders;
+        app.management.new_folder();
+        check(&mut app, "folder_editor");
+        app.management.edit_folder(&snapshot.dirs[0], false);
+        check(&mut app, "folder_editor");
+        app.management.editor_done();
+
+        app.page = Page::Devices;
+        app.management.new_device();
+        check(&mut app, "device_editor");
+        app.management.edit_device(&snapshot.devs[1], &snapshot.dirs, false);
+        check(&mut app, "device_editor");
+        app.management.editor_done();
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn escape_closes_editors_as_cancel() {
         let dir = temp_dir("escape");
         let mut app = StApp::new(dir.join("settings.toml"), dir.join("st-desktop"));
