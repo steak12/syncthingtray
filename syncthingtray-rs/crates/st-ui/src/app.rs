@@ -465,21 +465,32 @@ impl StApp {
         };
         let mut finish = false;
         theme::card(ui, |ui| {
-            ui.heading("Prêt");
-            ui.label("Vérifie les réglages avant de terminer.");
-            ui.add_space(6.0);
-            ui.label(format!("Adresse : {}", draft.connection.url));
-            ui.label(format!("Clé API : {key_state}"));
-            ui.label(format!("Syncthing intégré : {launcher_state}"));
-            ui.label(format!(
-                "Démarrage à l'ouverture de session : {}",
-                if draft.autostart { "oui" } else { "non" }
-            ));
-            ui.label(format!(
-                "Démarrer réduit : {}",
-                if draft.start_minimized { "oui" } else { "non" }
-            ));
-            ui.add_space(12.0);
+            ui.label(RichText::new("Dernière étape").size(12.5).color(accent).strong());
+            ui.add_space(2.0);
+            ui.label(RichText::new("Prêt").size(28.0).strong());
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new("Vérifie les réglages ci-dessous, puis clique sur Terminer.")
+                    .size(15.0)
+                    .weak(),
+            );
+            ui.add_space(14.0);
+            ui.separator();
+            ui.add_space(10.0);
+            summary_row(ui, "Adresse", &draft.connection.url);
+            summary_row(ui, "Clé API", &key_state);
+            summary_row(ui, "Syncthing intégré", &launcher_state);
+            summary_row(
+                ui,
+                "Démarrage à l'ouverture de session",
+                if draft.autostart { "oui" } else { "non" },
+            );
+            summary_row(
+                ui,
+                "Démarrer réduit",
+                if draft.start_minimized { "oui" } else { "non" },
+            );
+            ui.add_space(16.0);
             if theme::primary_button(ui, "Terminer", accent).clicked() {
                 finish = true;
             }
@@ -571,17 +582,31 @@ impl StApp {
             ui.add_space(8.0);
             ui.separator();
             ui.add_space(4.0);
-            ui.label("Couleur d'accentuation (#rrggbb, vide = couleur par défaut)");
+            ui.label("Couleur d'accentuation");
+            ui.add_space(2.0);
+            ui.horizontal_wrapped(|ui| {
+                for hex in theme::ACCENT_CHOICES {
+                    let color = theme::parse_hex(hex).unwrap_or(theme::ACCENT);
+                    let selected = settings.accent.trim().eq_ignore_ascii_case(hex);
+                    if accent_swatch(ui, color, selected).clicked() {
+                        settings.accent = hex.to_string();
+                    }
+                }
+            });
+            ui.add_space(6.0);
             ui.horizontal(|ui| {
-                let edit = egui::TextEdit::singleline(&mut settings.accent).desired_width(120.0);
-                ui.add(edit);
-                swatch(ui, theme::accent_color(&settings.accent, dark));
+                let current = theme::accent_color(&settings.accent, dark);
+                swatch(ui, current);
+                let label = if settings.accent.trim().is_empty() {
+                    "Couleur du thème par défaut".to_string()
+                } else if theme::parse_hex(&settings.accent).is_some() {
+                    settings.accent.trim().to_lowercase()
+                } else {
+                    format!("{} (couleur personnalisée)", settings.accent.trim())
+                };
+                ui.label(RichText::new(label).weak());
                 if ui.button("Par défaut").clicked() {
                     settings.accent.clear();
-                }
-                if !settings.accent.trim().is_empty() && theme::parse_hex(&settings.accent).is_none()
-                {
-                    ui.label(RichText::new("Format attendu : #5b5bd6").color(theme::ERROR));
                 }
             });
         });
@@ -655,6 +680,46 @@ fn swatch(ui: &mut egui::Ui, color: Color32) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::hover());
     ui.painter()
         .rect_filled(rect, egui::CornerRadius::same(6), color);
+}
+
+/// Clickable accent color circle. `selected` draws a ring around it.
+fn accent_swatch(ui: &mut egui::Ui, color: Color32, selected: bool) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(30.0, 30.0), egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        let radius = egui::CornerRadius::same(15);
+        if selected {
+            let ring = rect.expand(1.0);
+            painter.rect_stroke(
+                ring,
+                egui::CornerRadius::same(16),
+                egui::Stroke::new(2.0, ui.visuals().text_color()),
+                egui::StrokeKind::Outside,
+            );
+        }
+        painter.rect_filled(rect, radius, color);
+        if response.hovered() {
+            painter.rect_stroke(
+                rect.expand(1.0),
+                egui::CornerRadius::same(16),
+                egui::Stroke::new(2.0, ui.visuals().weak_text_color()),
+                egui::StrokeKind::Outside,
+            );
+        }
+    }
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// One label / value line of the wizard summary.
+fn summary_row(ui: &mut egui::Ui, label: &str, value: &str) {
+    ui.horizontal(|ui| {
+        ui.add_sized(
+            [260.0, 22.0],
+            egui::Label::new(RichText::new(label).size(14.0).weak()).halign(egui::Align::LEFT),
+        );
+        ui.label(RichText::new(value).size(15.0).strong());
+    });
+    ui.add_space(6.0);
 }
 
 fn test_ui(ui: &mut egui::Ui, test: &TestState) {

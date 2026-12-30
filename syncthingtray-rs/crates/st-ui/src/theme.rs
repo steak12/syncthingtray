@@ -14,6 +14,19 @@ pub const ACCENT_DARK: Color32 = Color32::from_rgb(0x8b, 0x8c, 0xf7);
 pub const SECONDARY: Color32 = Color32::from_rgb(0x12, 0xb5, 0xa5);
 pub const ERROR: Color32 = Color32::from_rgb(0xd6, 0x45, 0x45);
 pub const CARD_RADIUS: u8 = 12;
+/// Suggested accent colors, shown as clickable swatches in the settings.
+pub const ACCENT_CHOICES: [&str; 10] = [
+    "#5b5bd6", // indigo
+    "#2563eb", // blue
+    "#0ea5e9", // cyan
+    "#12b5a5", // turquoise
+    "#16a34a", // green
+    "#65a30d", // lime
+    "#eab308", // yellow
+    "#f97316", // orange
+    "#dc2626", // red
+    "#db2777", // pink
+];
 
 /// Parses `#rrggbb`; `None` when the text is not a valid color.
 pub fn parse_hex(text: &str) -> Option<Color32> {
@@ -100,6 +113,12 @@ pub fn apply(ctx: &egui::Context, mode: ThemeMode, accent_setting: &str) -> bool
         visuals.widgets.open.corner_radius = radius;
         style.spacing.item_spacing = egui::vec2(10.0, 10.0);
         style.spacing.button_padding = egui::vec2(14.0, 7.0);
+        // Larger text than egui's defaults: easier to read.
+        let font = |size: f32| egui::FontId::new(size, egui::FontFamily::Proportional);
+        style.text_styles.insert(egui::TextStyle::Heading, font(24.0));
+        style.text_styles.insert(egui::TextStyle::Body, font(15.0));
+        style.text_styles.insert(egui::TextStyle::Button, font(15.0));
+        style.text_styles.insert(egui::TextStyle::Small, font(12.5));
     });
     dark
 }
@@ -140,5 +159,19 @@ mod tests {
         assert_eq!(accent_color("", true), ACCENT_DARK);
         assert_eq!(accent_color("#12b5a5", true), SECONDARY);
         assert_eq!(accent_color("pas une couleur", false), ACCENT);
+    }
+
+    #[test]
+    fn accent_choices_are_ten_valid_colors() {
+        assert_eq!(ACCENT_CHOICES.len(), 10);
+        for hex in ACCENT_CHOICES {
+            assert!(parse_hex(hex).is_some(), "bad color {hex}");
+        }
+        assert_eq!(parse_hex(ACCENT_CHOICES[0]), Some(ACCENT));
+        let mut sorted = ACCENT_CHOICES;
+        sorted.sort_unstable();
+        for pair in sorted.windows(2) {
+            assert_ne!(pair[0], pair[1]);
+        }
     }
 }
