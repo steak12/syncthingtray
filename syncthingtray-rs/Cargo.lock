@@ -2852,6 +2852,7 @@ dependencies = [
 name = "st-ui"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "egui",
  "serde_json",
  "st-core",

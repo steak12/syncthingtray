@@ -13,6 +13,8 @@ pub const ACCENT: Color32 = Color32::from_rgb(0x5b, 0x5b, 0xd6);
 pub const ACCENT_DARK: Color32 = Color32::from_rgb(0x8b, 0x8c, 0xf7);
 pub const SECONDARY: Color32 = Color32::from_rgb(0x12, 0xb5, 0xa5);
 pub const ERROR: Color32 = Color32::from_rgb(0xd6, 0x45, 0x45);
+/// Warning color: paused folders, remote device not in sync, log warnings.
+pub const WARNING: Color32 = Color32::from_rgb(0xd9, 0x8a, 0x1f);
 pub const CARD_RADIUS: u8 = 12;
 /// Suggested accent colors, shown as clickable swatches in the settings.
 pub const ACCENT_CHOICES: [&str; 10] = [

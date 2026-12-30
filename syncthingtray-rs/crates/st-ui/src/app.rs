@@ -7,9 +7,12 @@
 use std::path::{Path, PathBuf};
 
 use egui::{Color32, RichText};
+use st_core::client::LogEntry;
 use st_core::settings::{AppSettings, ThemeMode, APP_DIR, APP_NAME};
 use st_core::{autostart, launcher, ClientConfig, ConnectionSettings};
 
+use crate::dashboard;
+use crate::session::{Command, SessionSnapshot, SessionUpdate};
 use crate::theme;
 use crate::wizard::{self, ConnectionInfo};
 
@@ -24,6 +27,14 @@ pub enum Action {
         args: Vec<String>,
         home: Option<PathBuf>,
     },
+    /// Start (or restart) the background session with these connection settings.
+    StartSession(ConnectionSettings),
+    /// Send a command to the running background session.
+    Session(Command),
+    /// Open a folder in the file manager of the system.
+    OpenFolder(String),
+    /// Open the Syncthing web interface in the browser.
+    OpenWebGui(String),
 }
 
 /// Result sent back by the shell after an [`Action`].
@@ -31,12 +42,25 @@ pub enum Action {
 pub enum Message {
     ConnectionTested(Result<ConnectionInfo, String>),
     LauncherStarted(Result<(), String>),
+    /// Snapshot, log or notice from the background session.
+    Session(SessionUpdate),
 }
 
 /// Which screen is shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Screen {
     Wizard,
+    Main,
+}
+
+/// Page of the main interface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Page {
+    Overview,
+    Folders,
+    Devices,
+    Traffic,
+    Journal,
     Settings,
 }
 
@@ -72,6 +96,13 @@ pub struct StApp {
     /// Autostart state last applied for this user.
     autostart_applied: bool,
     screen: Screen,
+    page: Page,
+    session: Option<Box<SessionSnapshot>>,
+    /// Connection settings of the session last asked to the shell.
+    session_config: Option<ConnectionSettings>,
+    log: Vec<LogEntry>,
+    log_loading: bool,
+    log_stale: bool,
     wizard_step: WizardStep,
     draft: AppSettings,
     detection: Option<wizard::Detection>,
@@ -89,7 +120,7 @@ impl StApp {
     pub fn new(settings_path: PathBuf, exe: PathBuf) -> Self {
         let settings = AppSettings::load(&settings_path);
         let screen = if settings.wizard_completed {
-            Screen::Settings
+            Screen::Main
         } else {
             Screen::Wizard
         };
@@ -99,6 +130,12 @@ impl StApp {
             autostart_applied: settings.autostart,
             settings,
             screen,
+            page: Page::Overview,
+            session: None,
+            session_config: None,
+            log: Vec::new(),
+            log_loading: false,
+            log_stale: true,
             wizard_step: WizardStep::Welcome,
             draft: AppSettings::default(),
             detection: None,
@@ -137,6 +174,17 @@ impl StApp {
                     self.notice = Some((format!("Impossible de démarrer Syncthing : {message}"), false))
                 }
             },
+            Message::Session(update) => match update {
+                SessionUpdate::Snapshot(snapshot) => self.session = Some(snapshot),
+                SessionUpdate::Log(log) => {
+                    self.log = log;
+                    self.log_loading = false;
+                }
+                SessionUpdate::Notice { text, ok } => {
+                    self.log_loading = false;
+                    self.notice = Some((text, ok));
+                }
+            },
         }
     }
 
@@ -171,11 +219,87 @@ impl StApp {
                     .fill(ui.visuals().panel_fill)
                     .inner_margin(egui::Margin::same(24)),
             )
-            .show(ui, |ui| match self.screen {
-                Screen::Wizard => self.wizard_ui(ui, accent, &mut actions),
-                Screen::Settings => self.settings_ui(ui, accent, &mut actions),
+            .show(ui, |ui| {
+                if self.screen == Screen::Wizard {
+                    self.wizard_ui(ui, accent, &mut actions);
+                    return;
+                }
+                self.ensure_session(&mut actions);
+                egui::Panel::top("summary_bar")
+                    .frame(
+                        egui::Frame::new()
+                            .fill(ui.visuals().panel_fill)
+                            .inner_margin(egui::Margin {
+                                left: 0,
+                                right: 0,
+                                top: 0,
+                                bottom: 16,
+                            }),
+                    )
+                    .show(ui, |ui| {
+                        dashboard::summary_bar(ui, self.session.as_deref(), accent, &mut actions);
+                    });
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::new().fill(ui.visuals().panel_fill))
+                    .show(ui, |ui| {
+                        egui::ScrollArea::vertical()
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| self.page_ui(ui, accent, &mut actions));
+                    });
             });
         actions
+    }
+
+    /// Asks the shell to (re)start the session when the connection settings
+    /// changed or when the main interface is shown again.
+    fn ensure_session(&mut self, actions: &mut Vec<Action>) {
+        if !self.settings.wizard_completed {
+            return;
+        }
+        if self.session_config.as_ref() == Some(&self.settings.connection) {
+            return;
+        }
+        self.session_config = Some(self.settings.connection.clone());
+        self.session = None;
+        self.log.clear();
+        self.log_loading = false;
+        self.log_stale = true;
+        actions.push(Action::StartSession(self.settings.connection.clone()));
+    }
+
+    /// Draws the current page of the main interface.
+    fn page_ui(&mut self, ui: &mut egui::Ui, accent: Color32, actions: &mut Vec<Action>) {
+        let online = self
+            .session
+            .as_deref()
+            .map(|snapshot| snapshot.connected)
+            .unwrap_or(false);
+        if self.page == Page::Journal && self.log_stale && online {
+            self.log_stale = false;
+            self.log_loading = true;
+            actions.push(Action::Session(Command::FetchLog));
+        }
+        let before = actions.len();
+        match self.page {
+            Page::Overview => dashboard::overview_ui(ui, self.session.as_deref(), accent, actions),
+            Page::Folders => dashboard::folders_ui(ui, self.session.as_deref(), accent, actions),
+            Page::Devices => dashboard::devices_ui(ui, self.session.as_deref(), accent, actions),
+            Page::Traffic => dashboard::traffic_ui(ui, self.session.as_deref(), accent),
+            Page::Journal => dashboard::journal_ui(
+                ui,
+                self.session.as_deref(),
+                &self.log,
+                self.log_loading,
+                actions,
+            ),
+            Page::Settings => self.settings_page_ui(ui, accent, actions),
+        }
+        for action in &actions[before..] {
+            if matches!(action, Action::Session(Command::FetchLog)) {
+                self.log_loading = true;
+            }
+        }
+        self.notice_ui(ui);
     }
 
     // --- wizard ---------------------------------------------------------
@@ -233,11 +357,12 @@ impl StApp {
         self.test = TestState::Idle;
     }
 
-    /// Ends the wizard: saves the settings and shows the settings screen.
+    /// Ends the wizard: saves the settings and goes back to the main interface.
     fn finish_wizard(&mut self) {
         self.draft.wizard_completed = true;
         self.settings = self.draft.clone();
-        self.screen = Screen::Settings;
+        self.screen = Screen::Main;
+        self.page = Page::Overview;
         self.section = SettingsSection::Connection;
         self.save_settings();
     }
@@ -267,20 +392,30 @@ impl StApp {
 
     fn navigation_ui(&mut self, ui: &mut egui::Ui, accent: Color32) {
         ui.label(RichText::new("Syncthing Tray").size(20.0).strong());
-        ui.label(RichText::new("Rust").size(12.0).weak());
+        let version = self
+            .session
+            .as_deref()
+            .map(|snapshot| short_version(&snapshot.version))
+            .filter(|version| !version.is_empty());
+        ui.label(RichText::new(version.unwrap_or_else(|| "Rust".to_string())).size(12.0).weak());
         ui.add_space(18.0);
         if self.screen == Screen::Wizard {
             ui.label(RichText::new("Assistant de démarrage").strong());
             return;
         }
-        for (section, label) in [
-            (SettingsSection::Connection, "Connexion"),
-            (SettingsSection::Launcher, "Syncthing intégré"),
-            (SettingsSection::Appearance, "Interface"),
-            (SettingsSection::Notifications, "Notifications"),
+        for (page, label) in [
+            (Page::Overview, "Vue d'ensemble"),
+            (Page::Folders, "Dossiers"),
+            (Page::Devices, "Appareils"),
+            (Page::Traffic, "Trafic"),
+            (Page::Journal, "Journal"),
+            (Page::Settings, "Réglages"),
         ] {
-            if nav_button(ui, self.section == section, label, accent).clicked() {
-                self.section = section;
+            if nav_button(ui, self.page == page, label, accent).clicked() {
+                if page == Page::Journal {
+                    self.log_stale = true;
+                }
+                self.page = page;
                 self.notice = None;
             }
         }
@@ -505,30 +640,57 @@ impl StApp {
 
     // --- drawing: settings ----------------------------------------------
 
-    fn settings_ui(&mut self, ui: &mut egui::Ui, accent: Color32, actions: &mut Vec<Action>) {
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                match self.section {
-                    SettingsSection::Connection => self.connection_settings_ui(ui, actions),
-                    SettingsSection::Launcher => {
-                        let (find, start) = launcher_cards_ui(ui, &mut self.settings);
-                        if find {
-                            find_binary_into(&mut self.settings, &mut self.notice);
-                        }
-                        if start {
-                            start_syncthing(&self.settings.connection, actions, &mut self.notice);
-                        }
-                    }
-                    SettingsSection::Appearance => self.appearance_settings_ui(ui),
-                    SettingsSection::Notifications => self.notifications_settings_ui(ui),
+    /// Settings page of the main interface: tabs for the four sections.
+    fn settings_page_ui(&mut self, ui: &mut egui::Ui, accent: Color32, actions: &mut Vec<Action>) {
+        ui.heading("Réglages");
+        ui.add_space(8.0);
+        ui.horizontal_wrapped(|ui| {
+            for (section, label) in [
+                (SettingsSection::Connection, "Connexion"),
+                (SettingsSection::Launcher, "Syncthing intégré"),
+                (SettingsSection::Appearance, "Interface"),
+                (SettingsSection::Notifications, "Notifications"),
+            ] {
+                let selected = self.section == section;
+                let text = if selected {
+                    RichText::new(label).color(Color32::WHITE).strong()
+                } else {
+                    RichText::new(label)
+                };
+                let fill = if selected { accent } else { Color32::TRANSPARENT };
+                if ui
+                    .add(
+                        egui::Button::new(text)
+                            .fill(fill)
+                            .corner_radius(theme::CARD_RADIUS),
+                    )
+                    .clicked()
+                {
+                    self.section = section;
+                    self.notice = None;
                 }
-                ui.add_space(12.0);
-                if theme::primary_button(ui, "Enregistrer", accent).clicked() {
-                    self.save_settings();
+            }
+        });
+        ui.add_space(10.0);
+        match self.section {
+            SettingsSection::Connection => self.connection_settings_ui(ui, actions),
+            SettingsSection::Launcher => {
+                let (find, start) = launcher_cards_ui(ui, &mut self.settings);
+                if find {
+                    find_binary_into(&mut self.settings, &mut self.notice);
                 }
-                self.notice_ui(ui);
-            });
+                if start {
+                    start_syncthing(&self.settings.connection, actions, &mut self.notice);
+                }
+            }
+            SettingsSection::Appearance => self.appearance_settings_ui(ui),
+            SettingsSection::Notifications => self.notifications_settings_ui(ui),
+        }
+        ui.add_space(12.0);
+        if theme::primary_button(ui, "Enregistrer", accent).clicked() {
+            self.save_settings();
+        }
+        ui.add_space(4.0);
     }
 
     fn connection_settings_ui(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
@@ -853,7 +1015,8 @@ fn find_binary_into(settings: &mut AppSettings, notice: &mut Option<(String, boo
     }
 }
 
-fn launch_action(connection: &ConnectionSettings) -> Result<Action, String> {
+/// Builds the launch action for the configured Syncthing binary.
+pub fn launch_action(connection: &ConnectionSettings) -> Result<Action, String> {
     let program = if connection.syncthing_binary.trim().is_empty() {
         launcher::find_binary()
             .ok_or_else(|| "Binaire Syncthing introuvable. Indique son chemin.".to_string())?
@@ -887,6 +1050,14 @@ fn start_syncthing(
         }
         Err(message) => *notice = Some((message, false)),
     }
+}
+
+fn short_version(version: &str) -> String {
+    version
+        .split_whitespace()
+        .take(2)
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn success_message(info: &ConnectionInfo) -> String {
@@ -944,7 +1115,8 @@ mod tests {
         app.draft.connection.launch_syncthing = true;
         app.finish_wizard();
 
-        assert_eq!(app.screen(), Screen::Settings);
+        assert_eq!(app.screen(), Screen::Main);
+        assert_eq!(app.page, Page::Overview);
         assert_eq!(app.notice.as_ref().unwrap().0, "Réglages enregistrés.");
         let loaded = AppSettings::load(&path);
         assert!(loaded.wizard_completed);
@@ -952,9 +1124,40 @@ mod tests {
         assert_eq!(loaded.connection.api_key, "cle-secrete");
         assert!(loaded.connection.launch_syncthing);
 
-        // Next start goes straight to the settings screen.
-        let app = StApp::new(path.clone(), exe);
-        assert_eq!(app.screen(), Screen::Settings);
+        // Next start goes straight to the main interface.
+        let mut app = StApp::new(path.clone(), exe);
+        assert_eq!(app.screen(), Screen::Main);
+
+        // The connection is started once, not on every frame.
+        let mut actions = Vec::new();
+        app.ensure_session(&mut actions);
+        assert_eq!(actions.len(), 1);
+        assert!(matches!(actions[0], Action::StartSession(_)));
+        actions.clear();
+        app.ensure_session(&mut actions);
+        assert!(actions.is_empty());
+
+        // A snapshot and a log from the session reach the interface.
+        let snapshot = SessionSnapshot {
+            connected: true,
+            has_config: true,
+            status: st_core::OverallStatus::Idle,
+            url: "http://localhost:8384".to_string(),
+            my_id: "AAAA".to_string(),
+            version: "syncthing v2.0.3".to_string(),
+            error: None,
+            dirs: Vec::new(),
+            devs: Vec::new(),
+            incoming_rate_bps: 0.0,
+            outgoing_rate_bps: 0.0,
+            total_incoming_bytes: 0,
+            total_outgoing_bytes: 0,
+            errors: Vec::new(),
+        };
+        app.handle(Message::Session(SessionUpdate::Snapshot(Box::new(snapshot))));
+        assert!(app.session.as_ref().unwrap().connected);
+        app.handle(Message::Session(SessionUpdate::Log(Vec::new())));
+        assert!(app.log.is_empty() && !app.log_loading);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -985,6 +1188,19 @@ mod tests {
         app.restart_wizard();
         assert_eq!(app.screen(), Screen::Wizard);
 
+        // Changing the connection settings starts a new session on return.
+        app.draft.connection.url = "http://192.168.1.20:8384".to_string();
+        app.finish_wizard();
+        assert_eq!(app.screen(), Screen::Main);
+        let mut actions = Vec::new();
+        app.ensure_session(&mut actions);
+        match actions.as_slice() {
+            [Action::StartSession(connection)] => {
+                assert_eq!(connection.url, "http://192.168.1.20:8384");
+            }
+            other => panic!("unexpected actions: {other:?}"),
+        }
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1011,6 +1227,188 @@ mod tests {
         assert_eq!(url, "https://127.0.0.1:8384");
         assert!(!url_is_https("http://localhost:8384"));
         assert!(!url_is_https(""));
+    }
+
+    /// Draws one frame of the interface on a headless egui context.
+    fn draw_frame(app: &mut StApp) -> Vec<Action> {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1040.0, 720.0),
+            )),
+            ..Default::default()
+        };
+        let mut actions = Vec::new();
+        let mut output = ctx.run_ui(input, |ui| {
+            let ui_ctx = ui.ctx().clone();
+            actions = app.ui(ui, &ui_ctx);
+        });
+        // Headless: no renderer consumes the texture updates.
+        output.textures_delta.clear();
+        actions
+    }
+
+    fn sample_snapshot() -> SessionSnapshot {
+        use st_core::model::{Completion, DownloadItem, FileChange, Need, Statistics};
+        let now = chrono::Utc::now();
+        let mut remote = st_core::Dev {
+            id: "REMOTE-ID-1234567890".to_string(),
+            name: "Portable".to_string(),
+            status: st_core::DevStatus::Idle,
+            connection_address: "192.168.1.20:22000".to_string(),
+            connection_type: "tcp-client".to_string(),
+            connection_local: false,
+            client_version: "syncthing v2.0.3".to_string(),
+            total_incoming_traffic: 1024 * 1024,
+            total_outgoing_traffic: 2048,
+            last_seen: Some(now),
+            ..Default::default()
+        };
+        remote.overall_completion = Completion {
+            percentage: 80.0,
+            global_bytes: 1000,
+            needed: Need {
+                bytes: 200,
+                items: 2,
+                deletes: 0,
+            },
+            ..Default::default()
+        };
+        let mut dir = st_core::Dir {
+            id: "docs".to_string(),
+            label: "Documents".to_string(),
+            path: "C:\\Users\\moi\\Documents".to_string(),
+            dir_type: st_core::DirType::SendReceive,
+            status: st_core::DirStatus::Synchronizing,
+            device_ids: vec!["REMOTE-ID-1234567890".to_string()],
+            last_scan_time: Some(now),
+            last_file_name: "rapport.pdf".to_string(),
+            last_file_time: Some(now),
+            scanning_percentage: 42,
+            ..Default::default()
+        };
+        dir.global_stats = Statistics {
+            bytes: 1000,
+            files: 12,
+            dirs: 2,
+            total: 14,
+            ..Default::default()
+        };
+        dir.local_stats = dir.global_stats;
+        dir.needed_stats = Statistics {
+            bytes: 200,
+            files: 2,
+            total: 2,
+            ..Default::default()
+        };
+        dir.completion_by_device.insert(
+            "REMOTE-ID-1234567890".to_string(),
+            remote.overall_completion.clone(),
+        );
+        dir.recent_changes.push(FileChange {
+            local: true,
+            action: "modified".to_string(),
+            kind: "file".to_string(),
+            modified_by: String::new(),
+            path: "documents/rapport.pdf".to_string(),
+            time: Some(now),
+        });
+        dir.downloading_items.push(DownloadItem {
+            relative_path: "photo.jpg".to_string(),
+            blocks_pulling: 2,
+            blocks_pulled: 3,
+            total_blocks: 5,
+            bytes_done: 3_000,
+            bytes_total: 5_000,
+        });
+        dir.blocks_already_downloaded = 3;
+        dir.blocks_to_be_downloaded = 5;
+        let local = st_core::Dev {
+            id: "LOCAL-ID".to_string(),
+            name: "Moi".to_string(),
+            status: st_core::DevStatus::ThisDevice,
+            ..Default::default()
+        };
+        SessionSnapshot {
+            connected: true,
+            has_config: true,
+            status: st_core::OverallStatus::Synchronizing,
+            url: "http://localhost:8384".to_string(),
+            my_id: "LOCAL-ID".to_string(),
+            version: "syncthing v2.0.3 \"Gold Grasshopper\"".to_string(),
+            error: None,
+            dirs: vec![dir],
+            devs: vec![local, remote],
+            incoming_rate_bps: 2_500_000.0,
+            outgoing_rate_bps: 12_000.0,
+            total_incoming_bytes: 10_000_000,
+            total_outgoing_bytes: 50_000,
+            errors: vec![st_core::SystemError {
+                when: Some(now),
+                message: "Impossible de joindre le relais".to_string(),
+            }],
+        }
+    }
+
+    #[test]
+    fn every_main_page_draws_without_panic() {
+        let dir = temp_dir("draw");
+        let path = dir.join("settings.toml");
+        let mut app = StApp::new(path, dir.join("st-desktop"));
+        app.detect_and_continue();
+        app.draft.connection.url = "http://localhost:8384".to_string();
+        app.draft.connection.api_key = "cle".to_string();
+        app.finish_wizard();
+        assert!(draw_frame(&mut app).iter().any(|a| matches!(a, Action::StartSession(_))));
+        app.handle(Message::Session(SessionUpdate::Snapshot(Box::new(
+            sample_snapshot(),
+        ))));
+        app.handle(Message::Session(SessionUpdate::Log(vec![LogEntry {
+            when: "2026-01-01T10:00:00Z".to_string(),
+            message: "prêt".to_string(),
+            level: 1,
+            logger_name: "main".to_string(),
+        }])));
+
+        for page in [
+            Page::Overview,
+            Page::Folders,
+            Page::Devices,
+            Page::Traffic,
+            Page::Journal,
+            Page::Settings,
+        ] {
+            app.page = page;
+            draw_frame(&mut app);
+        }
+        for section in [
+            SettingsSection::Connection,
+            SettingsSection::Launcher,
+            SettingsSection::Appearance,
+            SettingsSection::Notifications,
+        ] {
+            app.page = Page::Settings;
+            app.section = section;
+            draw_frame(&mut app);
+        }
+        // Offline state also draws.
+        let mut offline = sample_snapshot();
+        offline.connected = false;
+        offline.status = st_core::OverallStatus::Disconnected;
+        offline.error = Some("Impossible de joindre Syncthing".to_string());
+        offline.dirs.clear();
+        app.handle(Message::Session(SessionUpdate::Snapshot(Box::new(offline))));
+        for page in [Page::Overview, Page::Folders, Page::Devices, Page::Traffic, Page::Journal] {
+            app.page = page;
+            draw_frame(&mut app);
+        }
+
+        // The connection error is shown in the log page state, not lost.
+        app.page = Page::Overview;
+        let _ = draw_frame(&mut app);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

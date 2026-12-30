@@ -20,8 +20,9 @@ syncthingtray-rs/
   crates/
     st-core/            REST client, state model, events, settings, launcher,
                         autostart, notifications (no UI dependency)
-    st-ui/              shared egui screens: first-run wizard, settings
-    st-desktop/         desktop window (eframe): wizard and settings for now
+    st-ui/              shared egui screens: main interface, wizard, settings,
+                        background session (REST + long polling events)
+    st-desktop/         desktop window (eframe): window, runtime and actions
 ```
 
 The `st-android` crate is added in step 5.
@@ -32,7 +33,7 @@ The `st-android` crate is added in step 5.
 | ---- | --------------------------------------------------------- | ---------- |
 | 1    | `st-core`: Syncthing client, state model and desktop glue  | done       |
 | 2    | Settings and first-run wizard                              | done       |
-| 3    | Desktop UI (egui)                                          | not started |
+| 3    | Desktop UI (egui)                                          | done       |
 | 4    | Tray icon, notifications, background loop                  | not started |
 | 5    | Android UI, launcher and debug APK                         | not started |
 | 6    | README, credits, licenses and final builds                 | not started |
@@ -60,13 +61,35 @@ The `st-android` crate is added in step 5.
 
 ## `st-ui` and `st-desktop`
 
+- Main desktop interface:
+  - summary bar at the top: connection state, completion, folders, connected
+    devices, traffic and needed bytes; the connection error with "Réessayer"
+    when offline;
+  - sidebar: overview, folders, devices, traffic, journal, settings, and a
+    button to restart the first-run wizard;
+  - overview: quick actions (scan all, pause/resume all, refresh, web GUI),
+    errors with "Effacer les erreurs", compact folders and devices, traffic,
+    downloads and recent changes;
+  - folders: status, progress, sizes, last scan, last file, shared devices,
+    remote completions, item errors, and actions (scan, pause/resume, open the
+    folder in the file manager);
+  - devices: status, connection, version, traffic, completion and pause/resume;
+  - traffic: rates, totals, per-device traffic and downloads in progress;
+  - journal: Syncthing log with levels and a refresh button;
+  - settings page with four tabs: connection (HTTP/HTTPS checkbox), built-in
+    Syncthing, interface (theme, accent swatches) and notifications. The save
+    button writes `settings.toml` and applies the autostart entry.
 - First-run wizard (four steps): welcome, connection (detect `config.xml`,
   test the connection), built-in Syncthing launcher and autostart, summary.
-- Settings screen with four sections: connection, built-in Syncthing, interface
-  (theme, accent color) and notifications. The save button writes
-  `settings.toml` and applies the autostart entry.
-- `st-desktop` owns the window; network tests and the Syncthing launch run off
-  the UI thread.
+  "Terminer" goes back to the main interface (overview).
+- Background session (`st-ui::session`): long polls the main and disk event
+  streams, refreshes connections, device statistics and errors on their
+  configured intervals, runs the follow-up requests reported by the state
+  (folder status, completions, statistics, config) and sends snapshots to the
+  window. It reconnects by itself and can be woken by "Réessayer".
+- `st-desktop` owns the window and the Tokio runtime; the session, the
+  connection test, the Syncthing launch and opening folders or the web GUI run
+  off the UI thread.
 
 Run it from `syncthingtray-rs/`:
 

@@ -1,21 +1,27 @@
-//! Desktop shell of Syncthing Tray (Rust): window, runtime and actions.
+//! Desktop shell of Syncthing Tray (Rust): window, runtime, background session
+//! and actions.
 //!
-//! At this step it shows the first-run wizard and the settings screen. The
-//! full desktop UI comes in step 3.
+//! The window draws the main interface (summary bar, overview, folders,
+//! devices, traffic, journal, settings) and the first-run wizard. The
+//! background session runs on a Tokio task and talks to Syncthing.
 
-use std::sync::mpsc::{self, Receiver, Sender};
+use tokio::sync::mpsc;
 
 use eframe::egui;
 use st_core::launcher::SyncthingLauncher;
-use st_core::settings::AppSettings;
-use st_ui::app::{Action, Message, StApp};
+use st_core::settings::{AppSettings, ConnectionSettings};
+use st_ui::app::{launch_action, Action, Message, StApp};
+use st_ui::session::{self, Command, SessionUpdate};
 
 struct DesktopApp {
     app: StApp,
     runtime: tokio::runtime::Runtime,
-    sender: Sender<Message>,
-    receiver: Receiver<Message>,
+    sender: mpsc::UnboundedSender<Message>,
+    receiver: mpsc::UnboundedReceiver<Message>,
     launcher: SyncthingLauncher,
+    /// Sends commands to the running session.
+    commands: Option<mpsc::UnboundedSender<Command>>,
+    session_task: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl DesktopApp {
@@ -27,16 +33,48 @@ impl DesktopApp {
             .enable_all()
             .build()
             .expect("tokio runtime");
-        let (sender, receiver) = mpsc::channel();
+        let (sender, receiver) = mpsc::unbounded_channel();
         let exe = std::env::current_exe().unwrap_or_default();
-        let app = StApp::new(AppSettings::default_path(), exe);
+        let settings_path = AppSettings::default_path();
+        let loaded = AppSettings::load(&settings_path);
+        let app = StApp::new(settings_path, exe);
+        let mut launcher = SyncthingLauncher::new();
+        // Start the built-in Syncthing when the user asked for it.
+        if loaded.wizard_completed && loaded.connection.launch_syncthing {
+            if let Ok(Action::LaunchSyncthing { program, args, home }) =
+                launch_action(&loaded.connection)
+            {
+                let _guard = runtime.enter();
+                let _ = launcher.start(&program, &args, home.as_deref());
+            }
+        }
         Self {
             app,
             runtime,
             sender,
             receiver,
-            launcher: SyncthingLauncher::new(),
+            launcher,
+            commands: None,
+            session_task: None,
         }
+    }
+
+    /// Stops the old session and starts a new one with these settings.
+    fn start_session(&mut self, connection: ConnectionSettings, ctx: &egui::Context) {
+        if let Some(task) = self.session_task.take() {
+            task.abort();
+        }
+        let (command_tx, command_rx) = mpsc::unbounded_channel::<Command>();
+        self.commands = Some(command_tx);
+        let sender = self.sender.clone();
+        let wake_ctx = ctx.clone();
+        let emitter = session::Emitter::new(
+            move |update| {
+                let _ = sender.send(Message::Session(update));
+            },
+            move || wake_ctx.request_repaint(),
+        );
+        self.session_task = Some(self.runtime.spawn(session::run(connection, command_rx, emitter)));
     }
 
     /// Runs an action requested by the interface, outside the UI thread.
@@ -59,6 +97,24 @@ impl DesktopApp {
                 let _ = sender.send(Message::LauncherStarted(result.map_err(|err| err.to_string())));
                 ctx.request_repaint();
             }
+            Action::StartSession(connection) => self.start_session(connection, &ctx),
+            Action::Session(command) => {
+                if let Some(commands) = &self.commands {
+                    let _ = commands.send(command);
+                }
+            }
+            Action::OpenFolder(path) => {
+                if let Err(err) = open_external(&path) {
+                    notice(&sender, format!("Impossible d'ouvrir le dossier : {err}"), false);
+                    ctx.request_repaint();
+                }
+            }
+            Action::OpenWebGui(url) => {
+                if let Err(err) = open_external(&url) {
+                    notice(&sender, format!("Impossible d'ouvrir le navigateur : {err}"), false);
+                    ctx.request_repaint();
+                }
+            }
         }
     }
 }
@@ -73,6 +129,33 @@ impl eframe::App for DesktopApp {
         for action in actions {
             self.run(action, &ctx);
         }
+    }
+}
+
+fn notice(sender: &mpsc::UnboundedSender<Message>, text: String, ok: bool) {
+    let _ = sender.send(Message::Session(SessionUpdate::Notice { text, ok }));
+}
+
+/// Opens a folder or an URL with the default application of the system.
+fn open_external(target: &str) -> std::io::Result<()> {
+    #[cfg(target_os = "windows")]
+    {
+        // `start` is a command of cmd.exe; the empty title keeps the URL intact.
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", target])
+            .spawn()
+            .map(|_| ())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open").arg(target).spawn().map(|_| ())
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(target)
+            .spawn()
+            .map(|_| ())
     }
 }
 

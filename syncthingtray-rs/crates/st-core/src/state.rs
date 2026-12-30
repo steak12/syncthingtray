@@ -639,6 +639,20 @@ impl SyncthingState {
         changes
     }
 
+    /// Applies disk events (`LocalChangeDetected`, `RemoteChangeDetected`)
+    /// without touching the main event stream IDs. The original connector
+    /// tracks the disk stream with its own ID (`m_lastDiskEventId`).
+    pub fn apply_disk_events(&mut self, raw_events: &[RawEvent]) {
+        for raw in raw_events {
+            let time = raw.parsed_time().unwrap_or_else(Utc::now);
+            match raw.parse() {
+                Some(Event::LocalChangeDetected(data)) => self.record_change(true, time, data),
+                Some(Event::RemoteChangeDetected(data)) => self.record_change(false, time, data),
+                _ => {}
+            }
+        }
+    }
+
     fn apply_event(
         &mut self,
         event_id: EventId,
@@ -1121,6 +1135,34 @@ impl SyncthingState {
     /// Same as [`Self::config_with_dirs_paused`] for devices.
     pub fn config_with_devs_paused(&self, dev_ids: &[&str], paused: bool) -> Option<Value> {
         self.config_with_paused("devices", "deviceID", dev_ids, paused)
+    }
+
+    /// Copy of the raw config with `paused` set on all folders and all remote
+    /// devices (the own device is never paused). Returns `None` when nothing
+    /// changes.
+    pub fn config_with_all_paused(&self, paused: bool) -> Option<Value> {
+        let mut config = self
+            .config_with_dirs_paused(&[], paused)
+            .unwrap_or_else(|| self.raw_config.clone());
+        let mut altered = config != self.raw_config;
+        if let Some(entries) = config.get_mut("devices").and_then(Value::as_array_mut) {
+            for entry in entries {
+                let Some(object) = entry.as_object_mut() else {
+                    continue;
+                };
+                if !self.my_id.is_empty()
+                    && object.get("deviceID").and_then(Value::as_str) == Some(self.my_id.as_str())
+                {
+                    continue;
+                }
+                if object.get("paused") == Some(&Value::Bool(paused)) {
+                    continue;
+                }
+                object.insert("paused".to_string(), Value::Bool(paused));
+                altered = true;
+            }
+        }
+        altered.then_some(config)
     }
 
     fn config_with_paused(
