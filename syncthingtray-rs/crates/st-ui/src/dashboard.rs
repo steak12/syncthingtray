@@ -1106,14 +1106,27 @@ pub fn editors_ui(
 /// Frame and backdrop shared by the folder, device and device ID windows.
 /// The window takes most of the available width so the forms fit without a
 /// scrollbar; it scrolls only when the screen is too small.
-fn editor_modal(ctx: &egui::Context, id: &str, accent: Color32, add_contents: impl FnOnce(&mut egui::Ui)) {
+/// Returns the content height and the visible height, used by the tests.
+fn editor_modal(
+    ctx: &egui::Context,
+    id: &str,
+    accent: Color32,
+    add_contents: impl FnOnce(&mut egui::Ui),
+) -> (f32, f32) {
     let frame = egui::Frame::popup(&ctx.global_style())
-        .inner_margin(egui::Margin::same(24))
+        .inner_margin(egui::Margin::same(20))
         .stroke(egui::Stroke::new(1.0, accent.gamma_multiply(0.45)));
     let screen = ctx.content_rect();
     let width = (screen.width() - 120.0).clamp(360.0, 820.0);
-    let max_height = (screen.height() - 80.0).max(240.0);
-    egui::Modal::new(egui::Id::unique(id))
+    // The window must start tall enough: on the first frame its size limits
+    // the scroll area, and the small default size would show a scrollbar even
+    // when the form fits on the screen.
+    let max_height = (screen.height() - 40.0 - 24.0).max(240.0);
+    let modal_id = egui::Id::unique(id);
+    let area = egui::Modal::default_area(modal_id)
+        .default_size(egui::vec2(width + 40.0, max_height + 40.0));
+    let response = egui::Modal::new(modal_id)
+        .area(area)
         .backdrop_color(Color32::from_black_alpha(160))
         .frame(frame)
         .show(ctx, |ui| {
@@ -1121,8 +1134,12 @@ fn editor_modal(ctx: &egui::Context, id: &str, accent: Color32, add_contents: im
             egui::ScrollArea::vertical()
                 .auto_shrink([false, true])
                 .max_height(max_height)
-                .show(ui, add_contents);
+                .show(ui, add_contents)
         });
+    (
+        response.inner.content_size.y,
+        response.inner.inner_rect.height(),
+    )
 }
 
 /// Generates the ID of a new folder (the share ID), in the same style as the
@@ -2435,6 +2452,37 @@ mod tests {
         assert!(err.contains("caractère interdit"), "{err}");
         let err = resolve_folder_path("~/Sync/Test*", Some(home)).unwrap_err();
         assert!(err.contains("caractère interdit"), "{err}");
+    }
+
+    #[test]
+    fn editor_modal_fits_the_screen_without_scrolling() {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1040.0, 720.0),
+            )),
+            ..Default::default()
+        };
+        let mut sizes = (0.0, 0.0);
+        for _ in 0..3 {
+            let mut output = ctx.run_ui(input.clone(), |ui| {
+                let ui_ctx = ui.ctx().clone();
+                sizes = editor_modal(&ui_ctx, "test_modal", Color32::GRAY, |ui| {
+                    // A form as tall as the folder editor.
+                    for _ in 0..30 {
+                        ui.label("Ligne du formulaire");
+                    }
+                });
+            });
+            output.textures_delta.clear();
+        }
+        let (content, visible) = sizes;
+        assert!(content > 500.0, "content too small: {content}");
+        assert!(
+            content <= visible + 0.5,
+            "the modal scrolls: content {content} > visible {visible}"
+        );
     }
 
     #[test]
