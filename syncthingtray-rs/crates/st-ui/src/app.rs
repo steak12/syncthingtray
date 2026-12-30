@@ -85,6 +85,9 @@ pub struct StApp {
     settings_path: PathBuf,
     exe: PathBuf,
     settings: AppSettings,
+    /// Copy of the settings edited in the settings page. It is applied only
+    /// when the user clicks "Enregistrer", so typing never restarts the session.
+    settings_draft: AppSettings,
     /// Autostart state last applied for this user.
     autostart_applied: bool,
     screen: Screen,
@@ -119,6 +122,7 @@ impl StApp {
             settings_path,
             exe,
             autostart_applied: settings.autostart,
+            settings_draft: settings.clone(),
             settings,
             screen,
             page: Page::Overview,
@@ -180,11 +184,18 @@ impl StApp {
 
     /// Draws the whole window and returns the actions to run.
     pub fn ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) -> Vec<Action> {
-        let dark = theme::apply(ctx, self.settings.theme, &self.settings.accent);
+        // The settings page previews the theme and accent of its draft.
+        let (theme_mode, accent_setting) =
+            if self.screen == Screen::Main && self.page == Page::Settings {
+                (self.settings_draft.theme, self.settings_draft.accent.clone())
+            } else {
+                (self.settings.theme, self.settings.accent.clone())
+            };
+        let dark = theme::apply(ctx, theme_mode, &accent_setting);
         // The root `ui` was built before `apply`; give it the new style now.
         ui.set_style(ctx.global_style());
         // Make the native window frame (title bar on Windows) follow the theme.
-        let window_theme = match self.settings.theme {
+        let window_theme = match theme_mode {
             ThemeMode::Light => egui::SystemTheme::Light,
             ThemeMode::Dark => egui::SystemTheme::Dark,
             ThemeMode::System => egui::SystemTheme::SystemDefault,
@@ -194,7 +205,7 @@ impl StApp {
             self.window_theme = Some(window_theme);
         }
         let mut actions = Vec::new();
-        let accent = theme::accent_color(&self.settings.accent, dark);
+        let accent = theme::accent_color(&accent_setting, dark);
         let navigation_frame = egui::Frame::new()
             .fill(ui.visuals().extreme_bg_color)
             .inner_margin(egui::Margin::same(18));
@@ -354,9 +365,18 @@ impl StApp {
     fn finish_wizard(&mut self) {
         self.draft.wizard_completed = true;
         self.settings = self.draft.clone();
+        self.settings_draft = self.settings.clone();
         self.screen = Screen::Main;
         self.page = Page::Overview;
         self.save_settings();
+    }
+
+    /// Opens the settings page with a fresh copy of the saved settings.
+    fn open_settings(&mut self) {
+        self.settings_draft = self.settings.clone();
+        self.test = TestState::Idle;
+        self.page = Page::Settings;
+        self.notice = None;
     }
 
     fn save_settings(&mut self) {
@@ -407,8 +427,12 @@ impl StApp {
                 if page == Page::Journal {
                     self.log_stale = true;
                 }
-                self.page = page;
-                self.notice = None;
+                if page == Page::Settings && self.page != Page::Settings {
+                    self.open_settings();
+                } else {
+                    self.page = page;
+                    self.notice = None;
+                }
             }
         }
     }
@@ -649,12 +673,12 @@ impl StApp {
         ui.add_space(CARD_GAP);
         self.connection_settings_ui(ui, actions);
         ui.add_space(CARD_GAP);
-        let (find, start) = launcher_cards_ui(ui, &mut self.settings);
+        let (find, start) = launcher_cards_ui(ui, &mut self.settings_draft);
         if find {
-            find_binary_into(&mut self.settings, &mut self.notice);
+            find_binary_into(&mut self.settings_draft, &mut self.notice);
         }
         if start {
-            start_syncthing(&self.settings.connection, actions, &mut self.notice);
+            start_syncthing(&self.settings_draft.connection, actions, &mut self.notice);
         }
         ui.add_space(CARD_GAP);
         self.appearance_settings_ui(ui);
@@ -680,12 +704,15 @@ impl StApp {
             return;
         }
         if save {
+            // Apply the draft; the session restarts on the next frame if the
+            // connection settings changed. Typing alone never does that.
+            self.settings = self.settings_draft.clone();
             self.save_settings();
         }
     }
 
     fn connection_settings_ui(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
-        let draft = &mut self.settings.connection;
+        let draft = &mut self.settings_draft.connection;
         let show_api_key = &mut self.show_api_key;
         let show_password = &mut self.show_password;
         let test = self.test.clone();
@@ -729,14 +756,14 @@ impl StApp {
         if test_clicked {
             self.test = TestState::Running;
             actions.push(Action::TestConnection(
-                self.settings.connection.client_config(),
+                self.settings_draft.connection.client_config(),
             ));
         }
     }
 
     fn appearance_settings_ui(&mut self, ui: &mut egui::Ui) {
         let dark = ui.visuals().dark_mode;
-        let settings = &mut self.settings;
+        let settings = &mut self.settings_draft;
         theme::card(ui, |ui| {
             card_title(ui, "Interface");
             ui.add_space(2.0);
@@ -785,7 +812,7 @@ impl StApp {
     }
 
     fn notifications_settings_ui(&mut self, ui: &mut egui::Ui) {
-        let notifications = &mut self.settings.notifications;
+        let notifications = &mut self.settings_draft.notifications;
         theme::card(ui, |ui| {
             card_title(ui, "Notifications");
             ui.add_space(2.0);
@@ -1472,6 +1499,49 @@ mod tests {
         // The connection error is shown in the log page state, not lost.
         app.page = Page::Overview;
         let _ = draw_frame(&mut app);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn typed_settings_do_not_restart_the_session() {
+        let dir = temp_dir("draft");
+        let mut app = StApp::new(dir.join("settings.toml"), dir.join("st-desktop"));
+        app.detect_and_continue();
+        app.draft.connection.url = "http://localhost:8384".to_string();
+        app.draft.connection.api_key = "cle".to_string();
+        app.finish_wizard();
+        assert!(draw_frame(&mut app)
+            .iter()
+            .any(|action| matches!(action, Action::StartSession(_))));
+
+        // Every character change stays in the draft: no test, no new session.
+        app.open_settings();
+        app.settings_draft.connection.url = "http://192.168.1.50:8384".to_string();
+        assert!(draw_frame(&mut app).is_empty());
+        app.settings_draft.connection.api_key = "nouvelle".to_string();
+        assert!(draw_frame(&mut app).is_empty());
+        app.settings_draft.connection.auth_enabled = true;
+        app.settings_draft.connection.username = "moi".to_string();
+        app.settings_draft.connection.password = "secret".to_string();
+        for _ in 0..3 {
+            let actions = draw_frame(&mut app);
+            assert!(actions.is_empty(), "unexpected actions: {actions:?}");
+        }
+        assert_eq!(app.settings.connection.url, "http://localhost:8384");
+
+        // Saving applies the draft and restarts the session once.
+        app.settings = app.settings_draft.clone();
+        app.save_settings();
+        match draw_frame(&mut app).as_slice() {
+            [Action::StartSession(connection)] => {
+                assert_eq!(connection.url, "http://192.168.1.50:8384");
+                assert_eq!(connection.api_key, "nouvelle");
+                assert_eq!(connection.username, "moi");
+            }
+            other => panic!("unexpected actions: {other:?}"),
+        }
+        assert!(draw_frame(&mut app).is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

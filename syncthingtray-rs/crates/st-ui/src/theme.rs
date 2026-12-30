@@ -115,6 +115,8 @@ pub fn apply(ctx: &egui::Context, mode: ThemeMode, accent_setting: &str) -> bool
         visuals.widgets.open.corner_radius = radius;
         style.spacing.item_spacing = egui::vec2(10.0, 10.0);
         style.spacing.button_padding = egui::vec2(14.0, 7.0);
+        // Text can be selected with the mouse and copied with Ctrl+C.
+        style.interaction.selectable_labels = true;
         // Larger text than egui's defaults: easier to read.
         let font = |size: f32| egui::FontId::new(size, egui::FontFamily::Proportional);
         style.text_styles.insert(egui::TextStyle::Heading, font(24.0));
