@@ -247,7 +247,13 @@ impl StApp {
                             }),
                     )
                     .show(ui, |ui| {
-                        dashboard::summary_bar(ui, self.session.as_deref(), accent, &mut actions);
+                        dashboard::summary_bar(
+                            ui,
+                            self.session.as_deref(),
+                            accent,
+                            &mut actions,
+                            &mut self.management,
+                        );
                     });
                 egui::CentralPanel::default()
                     .frame(egui::Frame::new().fill(ui.visuals().panel_fill))
@@ -1424,12 +1430,18 @@ mod tests {
 
     /// Draws one frame of the interface on a headless egui context.
     fn draw_frame(app: &mut StApp) -> Vec<Action> {
+        draw_frame_with_events(app, Vec::new())
+    }
+
+    /// Same as [`draw_frame`], with input events such as a key press.
+    fn draw_frame_with_events(app: &mut StApp, events: Vec<egui::Event>) -> Vec<Action> {
         let ctx = egui::Context::default();
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
                 egui::vec2(1040.0, 720.0),
             )),
+            events,
             ..Default::default()
         };
         let mut actions = Vec::new();
@@ -1618,6 +1630,77 @@ mod tests {
         app.management.new_device();
         draw_frame(&mut app);
         app.management.editor_done();
+
+        // Device ID window with the QR code.
+        app.management.show_device_id = true;
+        draw_frame(&mut app);
+        app.management.show_device_id = false;
+
+        // Folder whose path does not exist yet: the creation question draws.
+        app.management.new_folder();
+        app.management.folder_editor.as_mut().unwrap().pending_create =
+            Some("C:\\Temp\\Nouveau".to_string());
+        draw_frame(&mut app);
+        app.management.editor_done();
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn escape_closes_editors_as_cancel() {
+        let dir = temp_dir("escape");
+        let mut app = StApp::new(dir.join("settings.toml"), dir.join("st-desktop"));
+        app.detect_and_continue();
+        app.finish_wizard();
+        // Start the session first: the snapshot sent before is reset when the
+        // session starts on the first frame.
+        draw_frame(&mut app);
+        let snapshot = sample_snapshot();
+        app.handle(Message::Session(SessionUpdate::Snapshot(Box::new(
+            snapshot.clone(),
+        ))));
+
+        let escape = || {
+            vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::default(),
+            }]
+        };
+
+        // Folder editor: Escape closes it like "Annuler".
+        app.page = Page::Folders;
+        app.management.new_folder();
+        draw_frame(&mut app);
+        assert!(app.management.folder_editor.is_some());
+        draw_frame_with_events(&mut app, escape());
+        assert!(app.management.folder_editor.is_none());
+
+        // Delete confirmation: Escape cancels the confirmation first.
+        app.management.edit_folder(&snapshot.dirs[0], true);
+        draw_frame(&mut app);
+        draw_frame_with_events(&mut app, escape());
+        let editor = app.management.folder_editor.as_ref().unwrap();
+        assert!(!editor.confirm_delete);
+        draw_frame_with_events(&mut app, escape());
+        assert!(app.management.folder_editor.is_none());
+
+        // Device editor.
+        app.page = Page::Devices;
+        app.management.new_device();
+        draw_frame(&mut app);
+        assert!(app.management.device_editor.is_some());
+        draw_frame_with_events(&mut app, escape());
+        assert!(app.management.device_editor.is_none());
+
+        // Device ID window.
+        app.management.show_device_id = true;
+        draw_frame(&mut app);
+        assert!(app.management.show_device_id);
+        draw_frame_with_events(&mut app, escape());
+        assert!(!app.management.show_device_id);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

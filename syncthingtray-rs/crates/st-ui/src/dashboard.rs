@@ -41,13 +41,17 @@ pub struct FolderEditor {
     pub error: Option<String>,
     /// True when the delete confirmation is shown.
     pub confirm_delete: bool,
+    /// Full path that does not exist yet: the user must confirm its creation.
+    pub pending_create: Option<String>,
 }
 
 impl FolderEditor {
+    /// New folder: the ID is the share ID, generated automatically like the
+    /// Syncthing web interface does, so the user never has to invent one.
     pub fn new() -> Self {
         Self {
             original_id: None,
-            id: String::new(),
+            id: generate_folder_id(),
             label: String::new(),
             path: String::new(),
             dir_type: DirType::SendReceive,
@@ -55,6 +59,7 @@ impl FolderEditor {
             saving: false,
             error: None,
             confirm_delete: false,
+            pending_create: None,
         }
     }
 
@@ -69,6 +74,7 @@ impl FolderEditor {
             saving: false,
             error: None,
             confirm_delete: false,
+            pending_create: None,
         }
     }
 
@@ -160,6 +166,10 @@ fn split_addresses(text: &str) -> Vec<String> {
 pub struct Management {
     pub folder_editor: Option<FolderEditor>,
     pub device_editor: Option<DeviceEditor>,
+    /// True when the "Identifiant de l'appareil" window is shown.
+    pub show_device_id: bool,
+    /// True after the device ID was copied to the clipboard.
+    pub device_id_copied: bool,
     /// Page to show on the next frame.
     pub goto: Option<Page>,
 }
@@ -224,6 +234,7 @@ pub fn summary_bar(
     snapshot: Option<&SessionSnapshot>,
     accent: Color32,
     actions: &mut Vec<Action>,
+    mgmt: &mut Management,
 ) {
     theme::card(ui, |ui| {
         let Some(snapshot) = snapshot else {
@@ -243,6 +254,14 @@ pub fn summary_bar(
                 ui.spacing_mut().item_spacing.y = 2.0;
                 ui.label(RichText::new(label).size(18.0).color(color).strong());
                 ui.label(RichText::new(&snapshot.url).size(12.5).weak());
+            });
+            // Top right, like the Syncthing web interface: the ID and QR code
+            // of this device, used to pair it with another device.
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("Identifiant de l'appareil").clicked() {
+                    mgmt.show_device_id = true;
+                    mgmt.device_id_copied = false;
+                }
             });
         });
         if snapshot.connected {
@@ -1065,6 +1084,12 @@ pub fn editors_ui(
     actions: &mut Vec<Action>,
     mgmt: &mut Management,
 ) {
+    // The device ID window only needs what the snapshot holds (or nothing when
+    // Syncthing is not connected yet).
+    if mgmt.show_device_id {
+        device_id_ui(ctx, snapshot, accent, mgmt);
+        return;
+    }
     let Some(snapshot) = snapshot else {
         return;
     };
@@ -1078,21 +1103,60 @@ pub fn editors_ui(
     }
 }
 
-/// Frame and backdrop shared by the folder and device editors.
+/// Frame and backdrop shared by the folder, device and device ID windows.
+/// The window takes most of the available width so the forms fit without a
+/// scrollbar; it scrolls only when the screen is too small.
 fn editor_modal(ctx: &egui::Context, id: &str, accent: Color32, add_contents: impl FnOnce(&mut egui::Ui)) {
     let frame = egui::Frame::popup(&ctx.global_style())
-        .inner_margin(egui::Margin::same(22))
+        .inner_margin(egui::Margin::same(24))
         .stroke(egui::Stroke::new(1.0, accent.gamma_multiply(0.45)));
+    let screen = ctx.content_rect();
+    let width = (screen.width() - 120.0).clamp(360.0, 820.0);
+    let max_height = (screen.height() - 80.0).max(240.0);
     egui::Modal::new(egui::Id::unique(id))
         .backdrop_color(Color32::from_black_alpha(160))
         .frame(frame)
         .show(ctx, |ui| {
-            ui.set_width(560.0);
+            ui.set_width(width);
             egui::ScrollArea::vertical()
                 .auto_shrink([false, true])
-                .max_height(ctx.content_rect().height() - 120.0)
+                .max_height(max_height)
                 .show(ui, add_contents);
         });
+}
+
+/// Generates the ID of a new folder (the share ID), in the same style as the
+/// Syncthing web interface: five letters or digits, a dash, five more.
+fn generate_folder_id() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+    const ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    let mut state = nanos
+        ^ COUNTER
+            .fetch_add(1, Ordering::Relaxed)
+            .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        ^ 0xA5A5_5A5A_1234_5678;
+    // xorshift64: the state is never zero because of the fixed constant above.
+    let mut next = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    let mut id = String::with_capacity(11);
+    for index in 0..10 {
+        if index == 5 {
+            id.push('-');
+        }
+        let letter = ALPHABET[(next() % ALPHABET.len() as u64) as usize] as char;
+        id.push(letter);
+    }
+    id
 }
 
 /// Turns the typed folder path into the full path sent to Syncthing.
@@ -1105,6 +1169,15 @@ pub fn resolve_folder_path(input: &str, home: Option<&Path>) -> Result<String, S
     if path.is_empty() {
         return Err("Le chemin du dossier est obligatoire.".to_string());
     }
+    if path
+        .chars()
+        .any(|c| c.is_control() || matches!(c, '<' | '>' | '"' | '|' | '?' | '*'))
+    {
+        return Err(
+            "Le chemin contient un caractère interdit. Indique un chemin complet, par exemple C:\\Users\\Morgan\\Documents."
+                .to_string(),
+        );
+    }
     let expanded: PathBuf = if path == "~" || path.starts_with("~/") || path.starts_with("~\\") {
         let Some(home) = home else {
             return Err(
@@ -1115,6 +1188,9 @@ pub fn resolve_folder_path(input: &str, home: Option<&Path>) -> Result<String, S
         if rest.is_empty() {
             home.to_path_buf()
         } else {
+            // Use the separator of the system so ~/Sync/Test becomes
+            // C:\\Users\\Morgan\\Sync\\Test on Windows.
+            let rest = rest.replace(['/', '\\'], std::path::MAIN_SEPARATOR_STR);
             home.join(rest)
         }
     } else if path.starts_with('~') {
@@ -1169,7 +1245,10 @@ fn folder_editor_ui(
     let mut close = false;
     let mut confirm_delete = false;
     let mut cancel_delete = false;
+    let mut confirm_create = false;
+    let mut cancel_create = false;
     let mut delete = false;
+    let mut path_changed = false;
     editor_modal(ctx, "folder_editor", accent, |ui| {
         section_title(
             ui,
@@ -1188,20 +1267,18 @@ fn folder_editor_ui(
             .weak(),
         );
         ui.add_space(10.0);
-        if editing {
-            form_row(ui, "Identifiant", |ui| {
-                ui.label(RichText::new(&editor.id).strong());
-            });
-        } else {
-            form_text(ui, "Identifiant", &mut editor.id);
-            hint(ui, "Identifiant unique du dossier, par exemple « photos ».");
-        }
+        // The folder ID is the share ID, generated automatically like in the
+        // Syncthing web interface; the user does not type it.
+        form_row(ui, "Identifiant", |ui| {
+            ui.label(RichText::new(&editor.id).strong().monospace());
+        });
+        hint(ui, "ID du partage, généré automatiquement.");
         form_text(ui, "Nom affiché", &mut editor.label);
         hint(ui, "Vide = l'identifiant est affiché.");
-        form_text(ui, "Chemin", &mut editor.path);
+        path_changed = form_text(ui, "Chemin", &mut editor.path);
         hint(
             ui,
-            "Chemin complet sur cet appareil, par exemple C:\\Users\\moi\\Documents. Le caractère ~ remplace ton dossier personnel (~/Sync/Documents).",
+            "Chemin complet (C:\\Users\\Morgan\\Documents) ou ~ pour ton dossier personnel (~/Sync/Documents). Si le dossier n'existe pas, l'application demande avant de le créer.",
         );
         form_row(ui, "Type", |ui| {
             egui::ComboBox::from_id_salt("folder_editor_type")
@@ -1222,41 +1299,75 @@ fn folder_editor_ui(
                 });
         });
         form_row(ui, "Partager avec", |ui| {
-            ui.vertical(|ui| {
-                let remote: Vec<&Dev> = snapshot
-                    .devs
-                    .iter()
-                    .filter(|dev| dev.status != DevStatus::ThisDevice && dev.id != snapshot.my_id)
-                    .collect();
-                if remote.is_empty() {
-                    ui.label(
-                        RichText::new("Aucun appareil distant configuré. Ajoute un appareil dans la page Appareils.")
-                            .weak(),
-                    );
-                }
-                for dev in remote {
-                    let mut checked = editor.shared_devices.contains(&dev.id);
-                    if ui
-                        .checkbox(
-                            &mut checked,
-                            format!("{} ({})", dev.display_name(), short_id(&dev.id)),
-                        )
-                        .changed()
-                    {
-                        if checked {
-                            editor.shared_devices.insert(dev.id.clone());
-                        } else {
-                            editor.shared_devices.remove(&dev.id);
+            let remote: Vec<&Dev> = snapshot
+                .devs
+                .iter()
+                .filter(|dev| dev.status != DevStatus::ThisDevice && dev.id != snapshot.my_id)
+                .collect();
+            if remote.is_empty() {
+                ui.label(
+                    RichText::new("Aucun appareil distant configuré. Ajoute un appareil dans la page Appareils.")
+                        .weak(),
+                );
+            }
+            // Two columns keep the window short: no scrollbar on a normal
+            // screen when many devices are configured.
+            egui::Grid::new("folder_editor_devices")
+                .num_columns(2)
+                .spacing([28.0, 6.0])
+                .show(ui, |ui| {
+                    for (index, dev) in remote.iter().enumerate() {
+                        let mut checked = editor.shared_devices.contains(&dev.id);
+                        if ui
+                            .checkbox(
+                                &mut checked,
+                                format!("{} ({})", dev.display_name(), short_id(&dev.id)),
+                            )
+                            .changed()
+                        {
+                            if checked {
+                                editor.shared_devices.insert(dev.id.clone());
+                            } else {
+                                editor.shared_devices.remove(&dev.id);
+                            }
+                        }
+                        if index % 2 == 1 {
+                            ui.end_row();
                         }
                     }
-                }
-            });
+                });
         });
         if let Some(error) = &editor.error {
             ui.add_space(4.0);
             ui.label(RichText::new(error).color(theme::ERROR));
         }
-        if editor.confirm_delete {
+        if let Some(path) = &editor.pending_create {
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new(format!(
+                    "Le dossier « {path} » n'existe pas sur cet appareil. Le créer maintenant ?"
+                ))
+                .color(theme::WARNING),
+            );
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                let create_button = egui::Button::new(
+                    RichText::new("Créer et enregistrer").color(Color32::WHITE).strong(),
+                )
+                .fill(accent)
+                .corner_radius(theme::CARD_RADIUS)
+                .min_size(egui::vec2(170.0, 34.0));
+                if ui.add_enabled(!editor.saving, create_button).clicked() {
+                    confirm_create = true;
+                }
+                if ui
+                    .add_enabled(!editor.saving, egui::Button::new("Annuler"))
+                    .clicked()
+                {
+                    cancel_create = true;
+                }
+            });
+        } else if editor.confirm_delete {
             ui.add_space(8.0);
             ui.label(
                 RichText::new(
@@ -1315,11 +1426,28 @@ fn folder_editor_ui(
     let Some(editor) = mgmt.folder_editor.as_mut() else {
         return;
     };
+    if path_changed {
+        editor.pending_create = None;
+    }
+    // Escape acts like "Annuler": it cancels the open confirmation first,
+    // otherwise it closes the window.
+    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if editor.confirm_delete {
+            editor.confirm_delete = false;
+        } else if editor.pending_create.is_some() {
+            editor.pending_create = None;
+        } else if !editor.saving {
+            close = true;
+        }
+    }
     if cancel_delete {
         editor.confirm_delete = false;
     }
     if confirm_delete {
         editor.confirm_delete = true;
+    }
+    if cancel_create {
+        editor.pending_create = None;
     }
     if save {
         match folder_editor_error(editor, snapshot, home.as_deref()) {
@@ -1327,9 +1455,30 @@ fn folder_editor_ui(
             None => {
                 let path = resolve_folder_path(&editor.path, home.as_deref()).unwrap_or_default();
                 editor.error = None;
-                editor.saving = true;
                 editor.path = path.clone();
-                actions.push(Action::Session(Command::SaveFolder(editor.draft(path))));
+                if Path::new(&path).exists() {
+                    editor.saving = true;
+                    actions.push(Action::Session(Command::SaveFolder(editor.draft(path))));
+                } else {
+                    // Never create a folder on disk before the user confirms.
+                    editor.pending_create = Some(path);
+                }
+            }
+        }
+    }
+    if confirm_create {
+        if let Some(path) = editor.pending_create.take() {
+            match std::fs::create_dir_all(&path) {
+                Ok(()) => {
+                    editor.error = None;
+                    editor.saving = true;
+                    actions.push(Action::Session(Command::SaveFolder(editor.draft(path))));
+                }
+                Err(err) => {
+                    editor.error = Some(format!(
+                        "Impossible de créer le dossier « {path} » : {err}"
+                    ));
+                }
             }
         }
     }
@@ -1393,13 +1542,13 @@ fn device_editor_ui(
         ui.add_space(10.0);
         if editing {
             form_row(ui, "Identifiant", |ui| {
-                ui.label(RichText::new(&editor.id).strong());
+                ui.label(RichText::new(&editor.id).strong().monospace());
             });
         } else {
             form_text(ui, "Identifiant", &mut editor.id);
             hint(
                 ui,
-                "Identifiant de l'appareil à ajouter (visible dans Syncthing sur l'autre appareil).",
+                "ID de l'autre appareil, généré lors de l'association des deux appareils. Affiche le tien avec « Identifiant de l'appareil » en haut à droite.",
             );
         }
         form_text(ui, "Nom", &mut editor.name);
@@ -1409,24 +1558,30 @@ fn device_editor_ui(
             "« dynamic » pour la découverte automatique, ou des adresses séparées par des virgules (host:port).",
         );
         form_row(ui, "Partager les dossiers", |ui| {
-            ui.vertical(|ui| {
-                if snapshot.dirs.is_empty() {
-                    ui.label(RichText::new("Aucun dossier configuré.").weak());
-                }
-                for dir in &snapshot.dirs {
-                    let mut checked = editor.shared_folders.contains(&dir.id);
-                    if ui
-                        .checkbox(&mut checked, format!("{} ({})", dir.display_name(), dir.id))
-                        .changed()
-                    {
-                        if checked {
-                            editor.shared_folders.insert(dir.id.clone());
-                        } else {
-                            editor.shared_folders.remove(&dir.id);
+            if snapshot.dirs.is_empty() {
+                ui.label(RichText::new("Aucun dossier configuré.").weak());
+            }
+            egui::Grid::new("device_editor_folders")
+                .num_columns(2)
+                .spacing([28.0, 6.0])
+                .show(ui, |ui| {
+                    for (index, dir) in snapshot.dirs.iter().enumerate() {
+                        let mut checked = editor.shared_folders.contains(&dir.id);
+                        if ui
+                            .checkbox(&mut checked, format!("{} ({})", dir.display_name(), dir.id))
+                            .changed()
+                        {
+                            if checked {
+                                editor.shared_folders.insert(dir.id.clone());
+                            } else {
+                                editor.shared_folders.remove(&dir.id);
+                            }
+                        }
+                        if index % 2 == 1 {
+                            ui.end_row();
                         }
                     }
-                }
-            });
+                });
         });
         if let Some(error) = &editor.error {
             ui.add_space(4.0);
@@ -1491,6 +1646,15 @@ fn device_editor_ui(
     let Some(editor) = mgmt.device_editor.as_mut() else {
         return;
     };
+    // Escape acts like "Annuler": it cancels the delete confirmation first,
+    // otherwise it closes the window.
+    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if editor.confirm_delete {
+            editor.confirm_delete = false;
+        } else if !editor.saving {
+            close = true;
+        }
+    }
     if cancel_delete {
         editor.confirm_delete = false;
     }
@@ -1515,6 +1679,127 @@ fn device_editor_ui(
     }
     if close {
         mgmt.device_editor = None;
+    }
+}
+
+/// Shows the ID and QR code of this device, like the Syncthing web interface.
+/// The user reads or copies the ID to pair another device with this one.
+fn device_id_ui(
+    ctx: &egui::Context,
+    snapshot: Option<&SessionSnapshot>,
+    accent: Color32,
+    mgmt: &mut Management,
+) {
+    let id = snapshot.map(|s| s.my_id.clone()).unwrap_or_default();
+    let name = snapshot.and_then(|s| {
+        s.devs
+            .iter()
+            .find(|dev| dev.id == s.my_id)
+            .map(|dev| dev.display_name().to_string())
+    });
+    let title = match name {
+        Some(name) if !name.is_empty() => format!("Identifiant de l'appareil — {name}"),
+        _ => "Identifiant de l'appareil".to_string(),
+    };
+    let copied = mgmt.device_id_copied;
+    let mut close = false;
+    let mut copy = false;
+    editor_modal(ctx, "device_id", accent, |ui| {
+        section_title(ui, &title);
+        ui.add_space(8.0);
+        if id.is_empty() {
+            ui.label(
+                RichText::new("Identifiant indisponible : Syncthing n'est pas connecté.").weak(),
+            );
+        } else {
+            egui::Frame::new()
+                .fill(ui.visuals().faint_bg_color)
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(Margin::symmetric(12, 10))
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.label(RichText::new(&id).size(15.0).strong().monospace());
+                });
+            ui.add_space(14.0);
+            ui.horizontal(|ui| {
+                qr_code_ui(ui, &id);
+                ui.add_space(14.0);
+                ui.vertical(|ui| {
+                    let copy_button = egui::Button::new(
+                        RichText::new("Copier l'identifiant")
+                            .color(Color32::WHITE)
+                            .strong(),
+                    )
+                    .fill(accent)
+                    .corner_radius(theme::CARD_RADIUS)
+                    .min_size(egui::vec2(200.0, 34.0));
+                    if ui.add(copy_button).clicked() {
+                        copy = true;
+                    }
+                    if copied {
+                        ui.label(RichText::new("Identifiant copié.").color(theme::SECONDARY));
+                    }
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(
+                            "Colle cet identifiant sur l'autre appareil, ou scanne le QR code avec son application Syncthing.",
+                        )
+                        .size(13.0)
+                        .weak(),
+                    );
+                });
+            });
+        }
+        ui.add_space(12.0);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.button("Fermer").clicked() {
+                close = true;
+            }
+        });
+    });
+    if copy {
+        ctx.copy_text(id.clone());
+        mgmt.device_id_copied = true;
+    }
+    // Escape or "Fermer" closes the window.
+    if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        mgmt.show_device_id = false;
+        mgmt.device_id_copied = false;
+    }
+}
+
+/// Draws the QR code of a device ID with simple rectangles: no image file and
+/// no texture, so it stays sharp at any size.
+fn qr_code_ui(ui: &mut egui::Ui, text: &str) {
+    const SIZE: f32 = 260.0;
+    const QUIET: usize = 2;
+    match qrcode::QrCode::new(text.as_bytes()) {
+        Ok(code) => {
+            let width = code.width();
+            let colors = code.to_colors();
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(SIZE, SIZE), egui::Sense::hover());
+            let painter = ui.painter_at(rect);
+            painter.rect_filled(rect, CornerRadius::same(6), Color32::WHITE);
+            let modules = (width + 2 * QUIET) as f32;
+            let cell = SIZE / modules;
+            for y in 0..width {
+                for x in 0..width {
+                    if colors[y * width + x] == qrcode::Color::Dark {
+                        let min = rect.min
+                            + egui::vec2((x + QUIET) as f32 * cell, (y + QUIET) as f32 * cell);
+                        let max = min + egui::vec2(cell, cell);
+                        painter.rect_filled(
+                            egui::Rect::from_min_max(min, max),
+                            CornerRadius::same(0),
+                            Color32::BLACK,
+                        );
+                    }
+                }
+            }
+        }
+        Err(_) => {
+            ui.label(RichText::new("QR code indisponible.").weak());
+        }
     }
 }
 
@@ -2145,5 +2430,30 @@ mod tests {
         let err = resolve_folder_path("~/test", None).unwrap_err();
         assert!(err.contains("dossier personnel"), "{err}");
         assert!(resolve_folder_path("   ", Some(home)).is_err());
+        // Non-conventional characters are refused before anything is created.
+        let err = resolve_folder_path("C:\\Temp\\<test>", Some(home)).unwrap_err();
+        assert!(err.contains("caractère interdit"), "{err}");
+        let err = resolve_folder_path("~/Sync/Test*", Some(home)).unwrap_err();
+        assert!(err.contains("caractère interdit"), "{err}");
+    }
+
+    #[test]
+    fn folder_ids_are_generated_as_share_ids() {
+        let first = generate_folder_id();
+        let second = generate_folder_id();
+        assert_ne!(first, second);
+        for id in [&first, &second] {
+            assert_eq!(id.len(), 11, "{id}");
+            assert_eq!(id.as_bytes()[5], b'-', "{id}");
+            assert!(
+                id.chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'),
+                "{id}"
+            );
+        }
+        // A new folder editor already has its ID: the user does not type it.
+        let editor = FolderEditor::new();
+        assert!(!editor.id.is_empty());
+        assert_eq!(editor.draft("/tmp/new".to_string()).id, editor.id);
     }
 }

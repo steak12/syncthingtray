@@ -68,24 +68,35 @@ The `st-android` crate is added in step 5.
 - Main desktop interface:
   - summary bar at the top: connection state, completion, folders, connected
     devices, traffic and needed bytes; the connection error with "Réessayer"
-    when offline;
+    when offline; and "Identifiant de l'appareil" at the top right, which opens
+    a window with the ID of this device, its QR code, a copy button and a close
+    button (Escape also closes it), like the Syncthing web interface;
   - sidebar: overview, folders, devices, journal and settings;
   - overview: quick actions (scan all, pause/resume all, refresh, web GUI),
     errors with "Effacer les erreurs", compact folders and devices, downloads
     and recent changes. Traffic is only shown in the summary bar;
   - folders: status, progress, sizes, last scan, last file, shared devices,
     remote completions, item errors, and actions (scan, pause/resume, open the
-    folder in the file manager, edit). "Ajouter un dossier" opens a modal
-    window (ID, label, path, type and devices to share with) over a darkened
-    interface. The modal stays open until the user saves, cancels or deletes.
-    The path must be a full path; a leading `~` is replaced by the home
-    directory of the user (a relative path is refused with a message). The
+    folder in the file manager, edit). "Ajouter un dossier" opens a large modal
+    window (generated share ID, label, path, type and devices to share with)
+    over a darkened interface. The window takes most of the available width and
+    shows the sharing checkboxes in two columns to avoid scrolling. Escape acts
+    like "Annuler": it cancels the open deletion or creation confirmation
+    first, otherwise it closes the window. The modal stays open until the user
+    saves, cancels or deletes. The folder ID is the share ID and is generated
+    automatically; the user does not type it. The path must be a full path; a
+    leading `~` is replaced by the home directory of the user (for example
+    `~/Sync/Test` becomes `C:\Users\<user>\Sync\Test` on Windows) and a relative
+    path or forbidden characters (`< > " | ? *`) are refused with a message.
+    If the folder does not exist on disk yet, the window asks before creating
+    it ("Créer et enregistrer"); nothing is created on disk directly. The
     editor also deletes a folder after a confirmation; files on disk are kept;
   - devices: status, connection, version, traffic, completion, pause/resume and
     edit. "Ajouter un appareil" opens a modal window (device ID, name,
-    addresses and folders to share with) over a darkened interface. It also
-    deletes a device after a confirmation; the device is removed from all
-    shares first;
+    addresses and folders to share with) over a darkened interface; the ID is
+    the ID of the other device, obtained when the two devices are paired, and
+    Escape acts like "Annuler". It also deletes a device after a confirmation;
+    the device is removed from all shares first;
   - right-click menus on folders and devices (overview, folders and devices
     pages): scan, pause/resume, open folder, edit, delete, open the web GUI and
     copy the name, ID, path or address. Log lines have copy actions too;
