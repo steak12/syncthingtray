@@ -33,7 +33,14 @@ pub fn accent_color(setting: &str, dark: bool) -> Color32 {
 }
 
 /// Applies the theme and the accent color to the whole interface.
-pub fn apply(ctx: &egui::Context, mode: ThemeMode, accent_setting: &str) {
+/// Returns `true` when the result is dark.
+pub fn apply(ctx: &egui::Context, mode: ThemeMode, accent_setting: &str) -> bool {
+    // Select the style first: egui picks the active style from this preference.
+    ctx.set_theme(match mode {
+        ThemeMode::Light => egui::ThemePreference::Light,
+        ThemeMode::Dark => egui::ThemePreference::Dark,
+        ThemeMode::System => egui::ThemePreference::System,
+    });
     let dark = match mode {
         ThemeMode::Light => false,
         ThemeMode::Dark => true,
@@ -94,6 +101,7 @@ pub fn apply(ctx: &egui::Context, mode: ThemeMode, accent_setting: &str) {
         style.spacing.item_spacing = egui::vec2(10.0, 10.0);
         style.spacing.button_padding = egui::vec2(14.0, 7.0);
     });
+    dark
 }
 
 /// Rounded card with a surface background, used for every block of content.

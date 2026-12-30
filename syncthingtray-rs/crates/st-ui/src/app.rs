@@ -77,7 +77,10 @@ pub struct StApp {
     detection: Option<wizard::Detection>,
     test: TestState,
     section: SettingsSection,
-    show_secret: bool,
+    show_api_key: bool,
+    show_password: bool,
+    /// Native window theme last sent to the shell.
+    window_theme: Option<egui::SystemTheme>,
     notice: Option<(String, bool)>,
 }
 
@@ -101,7 +104,9 @@ impl StApp {
             detection: None,
             test: TestState::Idle,
             section: SettingsSection::Connection,
-            show_secret: false,
+            show_api_key: false,
+            show_password: false,
+            window_theme: None,
             notice: None,
         }
     }
@@ -137,9 +142,20 @@ impl StApp {
 
     /// Draws the whole window and returns the actions to run.
     pub fn ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) -> Vec<Action> {
-        theme::apply(ctx, self.settings.theme, &self.settings.accent);
+        let dark = theme::apply(ctx, self.settings.theme, &self.settings.accent);
+        // The root `ui` was built before `apply`; give it the new style now.
+        ui.set_style(ctx.global_style());
+        // Make the native window frame (title bar on Windows) follow the theme.
+        let window_theme = match self.settings.theme {
+            ThemeMode::Light => egui::SystemTheme::Light,
+            ThemeMode::Dark => egui::SystemTheme::Dark,
+            ThemeMode::System => egui::SystemTheme::SystemDefault,
+        };
+        if self.window_theme != Some(window_theme) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(window_theme));
+            self.window_theme = Some(window_theme);
+        }
         let mut actions = Vec::new();
-        let dark = ui.visuals().dark_mode;
         let accent = theme::accent_color(&self.settings.accent, dark);
         let navigation_frame = egui::Frame::new()
             .fill(ui.visuals().extreme_bg_color)
@@ -150,7 +166,11 @@ impl StApp {
             .frame(navigation_frame)
             .show(ui, |ui| self.navigation_ui(ui, accent));
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().inner_margin(egui::Margin::same(24)))
+            .frame(
+                egui::Frame::new()
+                    .fill(ui.visuals().panel_fill)
+                    .inner_margin(egui::Margin::same(24)),
+            )
             .show(ui, |ui| match self.screen {
                 Screen::Wizard => self.wizard_ui(ui, accent, &mut actions),
                 Screen::Settings => self.settings_ui(ui, accent, &mut actions),
@@ -339,7 +359,8 @@ impl StApp {
                 .to_string(),
         };
         let draft = &mut self.draft.connection;
-        let show_secret = &mut self.show_secret;
+        let show_api_key = &mut self.show_api_key;
+        let show_password = &mut self.show_password;
         let test = self.test.clone();
         let mut changed = false;
         let mut detect_clicked = false;
@@ -350,7 +371,7 @@ impl StApp {
             ui.label(info);
             ui.add_space(6.0);
             changed |= text_field(ui, "Adresse du GUI", &mut draft.url, false);
-            changed |= secret_field(ui, "Clé API", &mut draft.api_key, show_secret);
+            changed |= secret_field(ui, "Clé API", &mut draft.api_key, show_api_key);
             changed |= ui
                 .checkbox(
                     &mut draft.auth_enabled,
@@ -359,7 +380,7 @@ impl StApp {
                 .changed();
             if draft.auth_enabled {
                 changed |= text_field(ui, "Nom d'utilisateur", &mut draft.username, false);
-                changed |= secret_field(ui, "Mot de passe", &mut draft.password, show_secret);
+                changed |= secret_field(ui, "Mot de passe", &mut draft.password, show_password);
             }
             ui.add_space(8.0);
             ui.horizontal(|ui| {
@@ -500,7 +521,8 @@ impl StApp {
 
     fn connection_settings_ui(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         let draft = &mut self.settings.connection;
-        let show_secret = &mut self.show_secret;
+        let show_api_key = &mut self.show_api_key;
+        let show_password = &mut self.show_password;
         let test = self.test.clone();
         let mut changed = false;
         let mut test_clicked = false;
@@ -508,7 +530,7 @@ impl StApp {
             ui.heading("Connexion");
             ui.add_space(4.0);
             changed |= text_field(ui, "Adresse du GUI", &mut draft.url, false);
-            changed |= secret_field(ui, "Clé API", &mut draft.api_key, show_secret);
+            changed |= secret_field(ui, "Clé API", &mut draft.api_key, show_api_key);
             changed |= ui
                 .checkbox(
                     &mut draft.auth_enabled,
@@ -517,7 +539,7 @@ impl StApp {
                 .changed();
             if draft.auth_enabled {
                 changed |= text_field(ui, "Nom d'utilisateur", &mut draft.username, false);
-                changed |= secret_field(ui, "Mot de passe", &mut draft.password, show_secret);
+                changed |= secret_field(ui, "Mot de passe", &mut draft.password, show_password);
             }
             ui.add_space(8.0);
             if ui.button("Tester la connexion").clicked() {
