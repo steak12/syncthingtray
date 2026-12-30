@@ -72,14 +72,6 @@ enum WizardStep {
     Finish,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SettingsSection {
-    Connection,
-    Launcher,
-    Appearance,
-    Notifications,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum TestState {
     Idle,
@@ -107,7 +99,6 @@ pub struct StApp {
     draft: AppSettings,
     detection: Option<wizard::Detection>,
     test: TestState,
-    section: SettingsSection,
     show_api_key: bool,
     show_password: bool,
     /// Native window theme last sent to the shell.
@@ -140,7 +131,6 @@ impl StApp {
             draft: AppSettings::default(),
             detection: None,
             test: TestState::Idle,
-            section: SettingsSection::Connection,
             show_api_key: false,
             show_password: false,
             window_theme: None,
@@ -299,7 +289,10 @@ impl StApp {
                 self.log_loading = true;
             }
         }
-        self.notice_ui(ui);
+        // The settings page shows the notice under its header.
+        if self.page != Page::Settings {
+            self.notice_ui(ui);
+        }
     }
 
     // --- wizard ---------------------------------------------------------
@@ -363,7 +356,6 @@ impl StApp {
         self.settings = self.draft.clone();
         self.screen = Screen::Main;
         self.page = Page::Overview;
-        self.section = SettingsSection::Connection;
         self.save_settings();
     }
 
@@ -418,12 +410,6 @@ impl StApp {
                 self.page = page;
                 self.notice = None;
             }
-        }
-        ui.add_space(18.0);
-        ui.separator();
-        ui.add_space(6.0);
-        if nav_button(ui, false, "Relancer l'assistant", accent).clicked() {
-            self.restart_wizard();
         }
     }
 
@@ -640,57 +626,62 @@ impl StApp {
 
     // --- drawing: settings ----------------------------------------------
 
-    /// Settings page of the main interface: tabs for the four sections.
+    /// Settings page of the main interface: each group is a card inside the
+    /// page, with a two-column label / control layout. No tabs, no popup.
     fn settings_page_ui(&mut self, ui: &mut egui::Ui, accent: Color32, actions: &mut Vec<Action>) {
-        ui.heading("Réglages");
-        ui.add_space(8.0);
-        ui.horizontal_wrapped(|ui| {
-            for (section, label) in [
-                (SettingsSection::Connection, "Connexion"),
-                (SettingsSection::Launcher, "Syncthing intégré"),
-                (SettingsSection::Appearance, "Interface"),
-                (SettingsSection::Notifications, "Notifications"),
-            ] {
-                let selected = self.section == section;
-                let text = if selected {
-                    RichText::new(label).color(Color32::WHITE).strong()
-                } else {
-                    RichText::new(label)
-                };
-                let fill = if selected { accent } else { Color32::TRANSPARENT };
-                if ui
-                    .add(
-                        egui::Button::new(text)
-                            .fill(fill)
-                            .corner_radius(theme::CARD_RADIUS),
-                    )
-                    .clicked()
-                {
-                    self.section = section;
-                    self.notice = None;
+        let mut save = false;
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.label(RichText::new("Réglages").size(24.0).strong());
+                ui.label(
+                    RichText::new("Ces réglages sont enregistrés sur cet appareil.")
+                        .size(13.5)
+                        .weak(),
+                );
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if theme::primary_button(ui, "Enregistrer", accent).clicked() {
+                    save = true;
                 }
+            });
+        });
+        self.notice_ui(ui);
+        ui.add_space(CARD_GAP);
+        self.connection_settings_ui(ui, actions);
+        ui.add_space(CARD_GAP);
+        let (find, start) = launcher_cards_ui(ui, &mut self.settings);
+        if find {
+            find_binary_into(&mut self.settings, &mut self.notice);
+        }
+        if start {
+            start_syncthing(&self.settings.connection, actions, &mut self.notice);
+        }
+        ui.add_space(CARD_GAP);
+        self.appearance_settings_ui(ui);
+        ui.add_space(CARD_GAP);
+        self.notifications_settings_ui(ui);
+        ui.add_space(CARD_GAP);
+        let mut restart = false;
+        theme::card(ui, |ui| {
+            card_title(ui, "Assistant de démarrage");
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new("Refais le choix de la connexion et du lancement de Syncthing.")
+                    .size(13.0)
+                    .weak(),
+            );
+            ui.add_space(8.0);
+            if ui.button("Relancer l'assistant").clicked() {
+                restart = true;
             }
         });
-        ui.add_space(10.0);
-        match self.section {
-            SettingsSection::Connection => self.connection_settings_ui(ui, actions),
-            SettingsSection::Launcher => {
-                let (find, start) = launcher_cards_ui(ui, &mut self.settings);
-                if find {
-                    find_binary_into(&mut self.settings, &mut self.notice);
-                }
-                if start {
-                    start_syncthing(&self.settings.connection, actions, &mut self.notice);
-                }
-            }
-            SettingsSection::Appearance => self.appearance_settings_ui(ui),
-            SettingsSection::Notifications => self.notifications_settings_ui(ui),
+        if restart {
+            self.restart_wizard();
+            return;
         }
-        ui.add_space(12.0);
-        if theme::primary_button(ui, "Enregistrer", accent).clicked() {
+        if save {
             self.save_settings();
         }
-        ui.add_space(4.0);
     }
 
     fn connection_settings_ui(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
@@ -701,22 +692,32 @@ impl StApp {
         let mut changed = false;
         let mut test_clicked = false;
         theme::card(ui, |ui| {
-            ui.heading("Connexion");
-            ui.add_space(4.0);
-            changed |= text_field(ui, "Adresse du GUI", &mut draft.url, false);
-            changed |= https_checkbox(ui, &mut draft.url);
-            changed |= secret_field(ui, "Clé API", &mut draft.api_key, show_api_key);
-            changed |= ui
-                .checkbox(
+            card_title(ui, "Connexion à Syncthing");
+            ui.add_space(2.0);
+            ui.label(
+                RichText::new("Adresse et clé de l'API REST de Syncthing.")
+                    .size(13.0)
+                    .weak(),
+            );
+            ui.add_space(10.0);
+            changed |= form_text(ui, "Adresse du GUI", &mut draft.url);
+            let mut https = url_is_https(&draft.url);
+            if form_row(ui, "", |ui| ui.checkbox(&mut https, "Utiliser HTTPS")).changed() {
+                changed |= set_url_https(&mut draft.url, https);
+            }
+            changed |= form_secret(ui, "Clé API", &mut draft.api_key, show_api_key);
+            changed |= form_row(ui, "", |ui| {
+                ui.checkbox(
                     &mut draft.auth_enabled,
                     "Utiliser un nom d'utilisateur et un mot de passe",
                 )
-                .changed();
+            })
+            .changed();
             if draft.auth_enabled {
-                changed |= text_field(ui, "Nom d'utilisateur", &mut draft.username, false);
-                changed |= secret_field(ui, "Mot de passe", &mut draft.password, show_password);
+                changed |= form_text(ui, "Nom d'utilisateur", &mut draft.username);
+                changed |= form_secret(ui, "Mot de passe", &mut draft.password, show_password);
             }
-            ui.add_space(8.0);
+            ui.add_space(4.0);
             if ui.button("Tester la connexion").clicked() {
                 test_clicked = true;
             }
@@ -737,41 +738,48 @@ impl StApp {
         let dark = ui.visuals().dark_mode;
         let settings = &mut self.settings;
         theme::card(ui, |ui| {
-            ui.heading("Interface");
-            ui.add_space(4.0);
-            ui.label("Thème");
-            ui.radio_value(&mut settings.theme, ThemeMode::System, "Système");
-            ui.radio_value(&mut settings.theme, ThemeMode::Light, "Clair");
-            ui.radio_value(&mut settings.theme, ThemeMode::Dark, "Sombre");
-            ui.add_space(8.0);
-            ui.separator();
-            ui.add_space(4.0);
-            ui.label("Couleur d'accentuation");
+            card_title(ui, "Interface");
             ui.add_space(2.0);
-            ui.horizontal_wrapped(|ui| {
-                for hex in theme::ACCENT_CHOICES {
-                    let color = theme::parse_hex(hex).unwrap_or(theme::ACCENT);
-                    let selected = settings.accent.trim().eq_ignore_ascii_case(hex);
-                    if accent_swatch(ui, color, selected).clicked() {
-                        settings.accent = hex.to_string();
-                    }
-                }
+            ui.label(
+                RichText::new("Thème et couleur d'accentuation.")
+                    .size(13.0)
+                    .weak(),
+            );
+            ui.add_space(10.0);
+            form_row(ui, "Thème", |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.radio_value(&mut settings.theme, ThemeMode::System, "Système");
+                    ui.radio_value(&mut settings.theme, ThemeMode::Light, "Clair");
+                    ui.radio_value(&mut settings.theme, ThemeMode::Dark, "Sombre");
+                });
             });
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                let current = theme::accent_color(&settings.accent, dark);
-                swatch(ui, current);
-                let label = if settings.accent.trim().is_empty() {
-                    "Couleur du thème par défaut".to_string()
-                } else if theme::parse_hex(&settings.accent).is_some() {
-                    settings.accent.trim().to_lowercase()
-                } else {
-                    format!("{} (couleur personnalisée)", settings.accent.trim())
-                };
-                ui.label(RichText::new(label).weak());
-                if ui.button("Par défaut").clicked() {
-                    settings.accent.clear();
-                }
+            form_row(ui, "Couleur d'accentuation", |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    for hex in theme::ACCENT_CHOICES {
+                        let color = theme::parse_hex(hex).unwrap_or(theme::ACCENT);
+                        let selected = settings.accent.trim().eq_ignore_ascii_case(hex);
+                        if accent_swatch(ui, color, selected).clicked() {
+                            settings.accent = hex.to_string();
+                        }
+                    }
+                });
+            });
+            form_row(ui, "Couleur actuelle", |ui| {
+                ui.horizontal(|ui| {
+                    let current = theme::accent_color(&settings.accent, dark);
+                    swatch(ui, current);
+                    let label = if settings.accent.trim().is_empty() {
+                        "Couleur du thème par défaut".to_string()
+                    } else if theme::parse_hex(&settings.accent).is_some() {
+                        settings.accent.trim().to_lowercase()
+                    } else {
+                        format!("{} (couleur personnalisée)", settings.accent.trim())
+                    };
+                    ui.label(RichText::new(label).weak());
+                    if ui.button("Par défaut").clicked() {
+                        settings.accent.clear();
+                    }
+                });
             });
         });
     }
@@ -779,27 +787,40 @@ impl StApp {
     fn notifications_settings_ui(&mut self, ui: &mut egui::Ui) {
         let notifications = &mut self.settings.notifications;
         theme::card(ui, |ui| {
-            ui.heading("Notifications");
-            ui.add_space(4.0);
-            ui.checkbox(
-                &mut notifications.connected_disconnected,
-                "Connexion et déconnexion de Syncthing",
+            card_title(ui, "Notifications");
+            ui.add_space(2.0);
+            ui.label(
+                RichText::new("Choisis les événements qui affichent une notification.")
+                    .size(13.0)
+                    .weak(),
             );
-            ui.checkbox(
-                &mut notifications.local_sync_complete,
-                "Synchronisation locale terminée",
-            );
-            ui.checkbox(
-                &mut notifications.remote_sync_complete,
-                "Synchronisation distante terminée",
-            );
-            ui.checkbox(&mut notifications.new_device, "Nouvel appareil");
-            ui.checkbox(&mut notifications.new_folder, "Nouveau dossier partagé");
-            ui.checkbox(&mut notifications.syncthing_errors, "Erreurs de Syncthing");
-            ui.checkbox(
-                &mut notifications.syncthing_process_error,
-                "Problème du lanceur Syncthing",
-            );
+            ui.add_space(10.0);
+            let rows: [(&str, &mut bool); 7] = [
+                (
+                    "Connexion et déconnexion de Syncthing",
+                    &mut notifications.connected_disconnected,
+                ),
+                (
+                    "Synchronisation locale terminée",
+                    &mut notifications.local_sync_complete,
+                ),
+                (
+                    "Synchronisation distante terminée",
+                    &mut notifications.remote_sync_complete,
+                ),
+                ("Nouvel appareil", &mut notifications.new_device),
+                ("Nouveau dossier partagé", &mut notifications.new_folder),
+                ("Erreurs de Syncthing", &mut notifications.syncthing_errors),
+                (
+                    "Problème du lanceur Syncthing",
+                    &mut notifications.syncthing_process_error,
+                ),
+            ];
+            for (label, value) in rows {
+                form_row(ui, label, |ui| {
+                    ui.add(egui::Checkbox::without_text(value));
+                });
+            }
         });
     }
 
@@ -813,6 +834,59 @@ impl StApp {
 }
 
 // --- shared widgets ------------------------------------------------------
+
+/// Vertical gap between two cards of a page.
+const CARD_GAP: f32 = 12.0;
+/// Width of the label column of the settings tables.
+const FORM_LABEL_WIDTH: f32 = 200.0;
+
+fn card_title(ui: &mut egui::Ui, text: &str) {
+    ui.label(RichText::new(text).size(18.0).strong());
+}
+
+/// One label / control line of the settings tables: the label is in a fixed
+/// left column, the control takes the remaining width.
+fn form_row<R>(
+    ui: &mut egui::Ui,
+    label: &str,
+    add_control: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    let mut result = None;
+    ui.horizontal_top(|ui| {
+        ui.add_sized(
+            [FORM_LABEL_WIDTH, 24.0],
+            egui::Label::new(RichText::new(label).size(14.5)).halign(egui::Align::LEFT),
+        );
+        ui.vertical(|ui| {
+            let width = ui.available_width().max(80.0);
+            ui.set_width(width);
+            result = Some(add_control(ui));
+        });
+    });
+    ui.add_space(8.0);
+    result.expect("form row draw")
+}
+
+fn form_text(ui: &mut egui::Ui, label: &str, value: &mut String) -> bool {
+    form_row(ui, label, |ui| {
+        ui.add(egui::TextEdit::singleline(value).desired_width(ui.available_width()))
+            .changed()
+    })
+}
+
+fn form_secret(ui: &mut egui::Ui, label: &str, value: &mut String, show: &mut bool) -> bool {
+    form_row(ui, label, |ui| {
+        let changed = ui
+            .add(
+                egui::TextEdit::singleline(value)
+                    .password(!*show)
+                    .desired_width(ui.available_width()),
+            )
+            .changed();
+        ui.checkbox(show, "Afficher");
+        changed
+    })
+}
 
 fn nav_button(ui: &mut egui::Ui, selected: bool, label: &str, accent: Color32) -> egui::Response {
     let text = if selected {
@@ -948,46 +1022,43 @@ fn launcher_cards_ui(ui: &mut egui::Ui, settings: &mut AppSettings) -> (bool, bo
     let mut find = false;
     let mut start = false;
     theme::card(ui, |ui| {
-        ui.heading("Syncthing intégré");
+        card_title(ui, "Syncthing intégré");
+        ui.add_space(2.0);
         ui.label(
-            "Syncthing Tray peut démarrer Syncthing avec l'application. \
-             Sinon, Syncthing doit déjà tourner.",
+            RichText::new(
+                "Syncthing Tray peut démarrer Syncthing avec l'application. \
+                 Sinon, Syncthing doit déjà tourner.",
+            )
+            .size(13.0)
+            .weak(),
         );
+        ui.add_space(8.0);
         ui.checkbox(
             &mut connection.launch_syncthing,
             "Lancer Syncthing avec l'application",
         );
         if connection.launch_syncthing {
-            text_field(
-                ui,
-                "Binaire Syncthing (vide = recherche automatique)",
-                &mut connection.syncthing_binary,
-                false,
-            );
+            ui.add_space(8.0);
+            form_text(ui, "Binaire Syncthing", &mut connection.syncthing_binary);
+            hint(ui, "Vide = recherche automatique du binaire.");
             if ui.button("Chercher le binaire").clicked() {
                 find = true;
             }
-            text_field(
-                ui,
-                "Arguments ajoutés à « serve --no-browser »",
-                &mut connection.syncthing_args,
-                false,
-            );
-            text_field(
-                ui,
-                "Dossier de données (STHOMEDIR, vide = valeur par défaut)",
-                &mut connection.syncthing_home,
-                false,
-            );
             ui.add_space(4.0);
+            form_text(ui, "Arguments ajoutés", &mut connection.syncthing_args);
+            hint(ui, "Ajoutés à « serve --no-browser ».");
+            form_text(ui, "Dossier de données", &mut connection.syncthing_home);
+            hint(ui, "Variable STHOMEDIR. Vide = valeur par défaut.");
+            ui.add_space(6.0);
             if ui.button("Démarrer Syncthing maintenant").clicked() {
                 start = true;
             }
         }
     });
-    ui.add_space(4.0);
+    ui.add_space(CARD_GAP);
     theme::card(ui, |ui| {
-        ui.heading("Démarrage");
+        card_title(ui, "Démarrage");
+        ui.add_space(8.0);
         ui.checkbox(
             &mut settings.autostart,
             "Démarrer à l'ouverture de session",
@@ -998,6 +1069,10 @@ fn launcher_cards_ui(ui: &mut egui::Ui, settings: &mut AppSettings) -> (bool, bo
         );
     });
     (find, start)
+}
+
+fn hint(ui: &mut egui::Ui, text: &str) {
+    ui.label(RichText::new(text).size(12.5).weak());
 }
 
 fn find_binary_into(settings: &mut AppSettings, notice: &mut Option<(String, bool)>) {
@@ -1380,16 +1455,6 @@ mod tests {
             Page::Settings,
         ] {
             app.page = page;
-            draw_frame(&mut app);
-        }
-        for section in [
-            SettingsSection::Connection,
-            SettingsSection::Launcher,
-            SettingsSection::Appearance,
-            SettingsSection::Notifications,
-        ] {
-            app.page = Page::Settings;
-            app.section = section;
             draw_frame(&mut app);
         }
         // Offline state also draws.

@@ -65,8 +65,7 @@ The `st-android` crate is added in step 5.
   - summary bar at the top: connection state, completion, folders, connected
     devices, traffic and needed bytes; the connection error with "Réessayer"
     when offline;
-  - sidebar: overview, folders, devices, traffic, journal, settings, and a
-    button to restart the first-run wizard;
+  - sidebar: overview, folders, devices, traffic, journal and settings;
   - overview: quick actions (scan all, pause/resume all, refresh, web GUI),
     errors with "Effacer les erreurs", compact folders and devices, traffic,
     downloads and recent changes;
@@ -76,9 +75,12 @@ The `st-android` crate is added in step 5.
   - devices: status, connection, version, traffic, completion and pause/resume;
   - traffic: rates, totals, per-device traffic and downloads in progress;
   - journal: Syncthing log with levels and a refresh button;
-  - settings page with four tabs: connection (HTTP/HTTPS checkbox), built-in
-    Syncthing, interface (theme, accent swatches) and notifications. The save
-    button writes `settings.toml` and applies the autostart entry.
+  - settings page made of stacked cards with label / control rows: connection
+    (HTTP/HTTPS checkbox), built-in Syncthing, startup, interface (theme,
+    accent swatches), notifications and the button to restart the wizard. The
+    save button writes `settings.toml` and applies the autostart entry.
+  - cards take the full page width; the summary bar shows the state on one row
+    and fixed-width key figures below it.
 - First-run wizard (four steps): welcome, connection (detect `config.xml`,
   test the connection), built-in Syncthing launcher and autostart, summary.
   "Terminer" goes back to the main interface (overview).

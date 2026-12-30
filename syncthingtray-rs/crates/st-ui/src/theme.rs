@@ -133,7 +133,11 @@ pub fn card(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
         .corner_radius(CARD_RADIUS)
         .inner_margin(Margin::same(18))
         .stroke(visuals.widgets.noninteractive.bg_stroke)
-        .show(ui, add_contents);
+        .show(ui, |ui| {
+            // Cards take the full width of the page, like a sheet of content.
+            ui.set_min_width(ui.available_width());
+            add_contents(ui);
+        });
 }
 
 /// Accent button for the main action of a screen.

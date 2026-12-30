@@ -14,6 +14,9 @@ use crate::app::Action;
 use crate::session::{Command, SessionSnapshot};
 use crate::theme;
 
+/// Vertical gap between two cards of a page.
+const CARD_GAP: f32 = 12.0;
+
 // ---------------------------------------------------------------------------
 // Summary bar
 // ---------------------------------------------------------------------------
@@ -36,49 +39,56 @@ pub fn summary_bar(
         };
         let (label, color) = overall_label(snapshot, accent);
         ui.horizontal(|ui| {
-            status_dot(ui, color);
             ui.vertical(|ui| {
-                ui.label(RichText::new(label).size(19.0).color(color).strong());
+                ui.add_space(4.0);
+                status_dot(ui, color);
+            });
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.label(RichText::new(label).size(18.0).color(color).strong());
                 ui.label(RichText::new(&snapshot.url).size(12.5).weak());
             });
-            if snapshot.connected {
-                let dirs = snapshot.dirs.len();
-                let remotes = snapshot
-                    .devs
-                    .iter()
-                    .filter(|dev| dev.is_connected())
-                    .count();
-                let needed: u64 = snapshot.dirs.iter().map(|dir| dir.needed_stats.bytes).sum();
-                let global: u64 = snapshot.dirs.iter().map(|dir| dir.global_stats.bytes).sum();
-                let completion = compute_percentage(global, needed);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    metric(ui, "À recevoir", format_size(needed), accent);
-                    ui.add_space(16.0);
-                    metric(
-                        ui,
-                        "Trafic",
-                        format!(
-                            "↓ {}  ↑ {}",
-                            format_rate(snapshot.incoming_rate_bps),
-                            format_rate(snapshot.outgoing_rate_bps)
-                        ),
-                        accent,
-                    );
-                    ui.add_space(16.0);
-                    metric(
-                        ui,
-                        "Dossiers · appareils",
-                        format!("{dirs} · {remotes} connecté{}", if remotes > 1 { "s" } else { "" }),
-                        accent,
-                    );
-                    ui.add_space(16.0);
-                    metric(ui, "Complété", format!("{completion} %"), accent);
-                });
-            }
         });
+        if snapshot.connected {
+            let dirs = snapshot.dirs.len();
+            let remotes = snapshot
+                .devs
+                .iter()
+                .filter(|dev| dev.is_connected())
+                .count();
+            let needed: u64 = snapshot.dirs.iter().map(|dir| dir.needed_stats.bytes).sum();
+            let global: u64 = snapshot.dirs.iter().map(|dir| dir.global_stats.bytes).sum();
+            let completion = compute_percentage(global, needed);
+            ui.add_space(10.0);
+            ui.separator();
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(28.0, 8.0);
+                kpi(ui, "Complété", format!("{completion} %"), accent, 90.0);
+                kpi(
+                    ui,
+                    "Dossiers · appareils",
+                    format!("{dirs} · {remotes} connecté{}", if remotes > 1 { "s" } else { "" }),
+                    accent,
+                    160.0,
+                );
+                kpi(
+                    ui,
+                    "Trafic",
+                    format!(
+                        "↓ {}  ↑ {}",
+                        format_rate(snapshot.incoming_rate_bps),
+                        format_rate(snapshot.outgoing_rate_bps)
+                    ),
+                    accent,
+                    220.0,
+                );
+                kpi(ui, "À recevoir", format_size(needed), accent, 120.0);
+            });
+        }
         if let Some(error) = &snapshot.error {
             ui.add_space(8.0);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new(error).color(theme::ERROR));
                 if ui.button("Réessayer").clicked() {
                     actions.push(Action::Session(Command::Refresh));
@@ -110,11 +120,19 @@ fn overall_label(snapshot: &SessionSnapshot, accent: Color32) -> (&'static str, 
     }
 }
 
-fn metric(ui: &mut egui::Ui, label: &str, value: String, color: Color32) {
-    ui.vertical(|ui| {
-        ui.label(RichText::new(label).size(12.0).weak());
-        ui.label(RichText::new(value).size(17.0).color(color).strong());
-    });
+/// Fixed-width key figure: a small label above a strong value. The width is
+/// explicit so the text never wraps letter by letter in tight layouts.
+fn kpi(ui: &mut egui::Ui, label: &str, value: String, color: Color32, width: f32) {
+    ui.allocate_ui_with_layout(
+        egui::vec2(width, 44.0),
+        egui::Layout::top_down(egui::Align::LEFT),
+        |ui| {
+            ui.set_width(width);
+            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.label(RichText::new(label).size(12.0).weak());
+            ui.label(RichText::new(value).size(17.0).color(color).strong());
+        },
+    );
 }
 
 fn status_dot(ui: &mut egui::Ui, color: Color32) {
@@ -122,6 +140,18 @@ fn status_dot(ui: &mut egui::Ui, color: Color32) {
     ui.painter()
         .circle_filled(rect.center(), 6.0, color.gamma_multiply(0.25));
     ui.painter().circle_filled(rect.center(), 3.5, color);
+}
+
+/// Page heading with a short description, shown above the cards of a page.
+fn page_title(ui: &mut egui::Ui, title: &str, subtitle: &str) {
+    ui.label(RichText::new(title).size(24.0).strong());
+    ui.label(RichText::new(subtitle).size(13.5).weak());
+    ui.add_space(CARD_GAP);
+}
+
+/// Title of a card, smaller than the page heading.
+fn section_title(ui: &mut egui::Ui, text: &str) {
+    ui.label(RichText::new(text).size(18.0).strong());
 }
 
 // ---------------------------------------------------------------------------
@@ -140,16 +170,16 @@ pub fn overview_ui(
     };
     quick_actions_ui(ui, snapshot, actions);
     if !snapshot.errors.is_empty() {
-        ui.add_space(8.0);
+        ui.add_space(CARD_GAP);
         errors_card(ui, &snapshot.errors, snapshot.connected, actions);
     }
     if !snapshot.connected {
         return;
     }
-    ui.add_space(8.0);
+    ui.add_space(CARD_GAP);
     theme::card(ui, |ui| {
-        ui.heading(format!("Dossiers ({})", snapshot.dirs.len()));
-        ui.add_space(4.0);
+        section_title(ui, &format!("Dossiers ({})", snapshot.dirs.len()));
+        ui.add_space(6.0);
         if snapshot.dirs.is_empty() {
             ui.label(RichText::new("Aucun dossier configuré dans Syncthing.").weak());
         }
@@ -158,29 +188,29 @@ pub fn overview_ui(
             ui.add_space(4.0);
         }
     });
-    ui.add_space(8.0);
+    ui.add_space(CARD_GAP);
     theme::card(ui, |ui| {
-        ui.heading("Appareils");
-        ui.add_space(4.0);
+        section_title(ui, "Appareils");
+        ui.add_space(6.0);
         for dev in &snapshot.devs {
             device_row(ui, dev, &snapshot.my_id, accent);
             ui.add_space(4.0);
         }
     });
-    ui.add_space(8.0);
+    ui.add_space(CARD_GAP);
     traffic_card(ui, snapshot, accent);
     if !active_downloads(snapshot).is_empty() {
-        ui.add_space(8.0);
+        ui.add_space(CARD_GAP);
         downloads_card(ui, snapshot, accent);
     }
-    ui.add_space(8.0);
+    ui.add_space(CARD_GAP);
     recent_changes_card(ui, snapshot, accent);
 }
 
 fn quick_actions_ui(ui: &mut egui::Ui, snapshot: &SessionSnapshot, actions: &mut Vec<Action>) {
     theme::card(ui, |ui| {
-        ui.label(RichText::new("Actions rapides").strong());
-        ui.add_space(4.0);
+        section_title(ui, "Actions rapides");
+        ui.add_space(6.0);
         let online = snapshot.connected;
         ui.horizontal_wrapped(|ui| {
             if ui
@@ -240,7 +270,7 @@ fn errors_card(
 ) {
     theme::card(ui, |ui| {
         ui.horizontal(|ui| {
-            ui.heading(format!("Erreurs ({})", errors.len()));
+            section_title(ui, &format!("Erreurs ({})", errors.len()));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
                     .add_enabled(online, egui::Button::new("Effacer les erreurs"))
@@ -370,8 +400,8 @@ fn device_row(ui: &mut egui::Ui, dev: &Dev, my_id: &str, accent: Color32) {
 
 fn recent_changes_card(ui: &mut egui::Ui, snapshot: &SessionSnapshot, _accent: Color32) {
     theme::card(ui, |ui| {
-        ui.heading("Changements récents");
-        ui.add_space(4.0);
+        section_title(ui, "Changements récents");
+        ui.add_space(6.0);
         let mut changes: Vec<(&str, &FileChange)> = snapshot
             .dirs
             .iter()
@@ -421,6 +451,7 @@ pub fn folders_ui(
     accent: Color32,
     actions: &mut Vec<Action>,
 ) {
+    page_title(ui, "Dossiers", "Dossiers partagés par Syncthing.");
     let Some(snapshot) = snapshot else {
         ui.label(RichText::new("En attente de Syncthing…").weak());
         return;
@@ -431,14 +462,15 @@ pub fn folders_ui(
     }
     if snapshot.dirs.is_empty() {
         theme::card(ui, |ui| {
-            ui.heading("Dossiers");
+            section_title(ui, "Aucun dossier");
+            ui.add_space(4.0);
             ui.label(RichText::new("Aucun dossier configuré dans Syncthing.").weak());
         });
         return;
     }
     for dir in &snapshot.dirs {
         folder_card(ui, dir, snapshot, accent, actions);
-        ui.add_space(8.0);
+        ui.add_space(CARD_GAP);
     }
 }
 
@@ -605,6 +637,7 @@ pub fn devices_ui(
     accent: Color32,
     actions: &mut Vec<Action>,
 ) {
+    page_title(ui, "Appareils", "Appareils configurés dans Syncthing.");
     let Some(snapshot) = snapshot else {
         ui.label(RichText::new("En attente de Syncthing…").weak());
         return;
@@ -615,14 +648,15 @@ pub fn devices_ui(
     }
     if snapshot.devs.is_empty() {
         theme::card(ui, |ui| {
-            ui.heading("Appareils");
+            section_title(ui, "Aucun appareil");
+            ui.add_space(4.0);
             ui.label(RichText::new("Aucun appareil configuré dans Syncthing.").weak());
         });
         return;
     }
     for dev in &snapshot.devs {
         device_card(ui, dev, &snapshot.my_id, accent, actions);
-        ui.add_space(8.0);
+        ui.add_space(CARD_GAP);
     }
 }
 
@@ -726,6 +760,7 @@ pub fn traffic_ui(
     snapshot: Option<&SessionSnapshot>,
     accent: Color32,
 ) {
+    page_title(ui, "Trafic", "Débits et téléchargements en cours.");
     let Some(snapshot) = snapshot else {
         ui.label(RichText::new("En attente de Syncthing…").weak());
         return;
@@ -735,12 +770,12 @@ pub fn traffic_ui(
         return;
     }
     traffic_card(ui, snapshot, accent);
-    ui.add_space(8.0);
+    ui.add_space(CARD_GAP);
     downloads_card(ui, snapshot, accent);
-    ui.add_space(8.0);
+    ui.add_space(CARD_GAP);
     theme::card(ui, |ui| {
-        ui.heading("Trafic par appareil");
-        ui.add_space(4.0);
+        section_title(ui, "Trafic par appareil");
+        ui.add_space(6.0);
         for dev in snapshot
             .devs
             .iter()
@@ -770,35 +805,37 @@ pub fn traffic_ui(
 
 fn traffic_card(ui: &mut egui::Ui, snapshot: &SessionSnapshot, accent: Color32) {
     theme::card(ui, |ui| {
-        ui.heading("Trafic");
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            metric(
+        section_title(ui, "Trafic");
+        ui.add_space(8.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(28.0, 8.0);
+            kpi(
                 ui,
                 "Débit entrant",
                 format_rate(snapshot.incoming_rate_bps),
                 accent,
+                150.0,
             );
-            ui.add_space(24.0);
-            metric(
+            kpi(
                 ui,
                 "Débit sortant",
                 format_rate(snapshot.outgoing_rate_bps),
                 accent,
+                150.0,
             );
-            ui.add_space(24.0);
-            metric(
+            kpi(
                 ui,
                 "Total reçu",
                 format_size(snapshot.total_incoming_bytes),
                 accent,
+                150.0,
             );
-            ui.add_space(24.0);
-            metric(
+            kpi(
                 ui,
                 "Total envoyé",
                 format_size(snapshot.total_outgoing_bytes),
                 accent,
+                150.0,
             );
         });
     });
@@ -818,8 +855,8 @@ fn active_downloads(snapshot: &SessionSnapshot) -> Vec<(&str, &DownloadItem)> {
 
 fn downloads_card(ui: &mut egui::Ui, snapshot: &SessionSnapshot, accent: Color32) {
     theme::card(ui, |ui| {
-        ui.heading("Téléchargements en cours");
-        ui.add_space(4.0);
+        section_title(ui, "Téléchargements en cours");
+        ui.add_space(6.0);
         let downloads = active_downloads(snapshot);
         if downloads.is_empty() {
             ui.label(RichText::new("Aucun téléchargement en cours.").weak());
@@ -871,9 +908,10 @@ pub fn journal_ui(
     actions: &mut Vec<Action>,
 ) {
     let online = snapshot.map(|s| s.connected).unwrap_or(false);
+    page_title(ui, "Journal", "Derniers messages de Syncthing.");
     theme::card(ui, |ui| {
         ui.horizontal(|ui| {
-            ui.heading("Journal");
+            section_title(ui, "Messages récents");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
                     .add_enabled(online && !loading, egui::Button::new("Actualiser"))
@@ -886,7 +924,7 @@ pub fn journal_ui(
                 }
             });
         });
-        ui.add_space(4.0);
+        ui.add_space(6.0);
         if log.is_empty() {
             let text = if loading {
                 "Chargement du journal…"
