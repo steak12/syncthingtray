@@ -371,6 +371,7 @@ impl StApp {
             ui.label(info);
             ui.add_space(6.0);
             changed |= text_field(ui, "Adresse du GUI", &mut draft.url, false);
+            changed |= https_checkbox(ui, &mut draft.url);
             changed |= secret_field(ui, "Clé API", &mut draft.api_key, show_api_key);
             changed |= ui
                 .checkbox(
@@ -541,6 +542,7 @@ impl StApp {
             ui.heading("Connexion");
             ui.add_space(4.0);
             changed |= text_field(ui, "Adresse du GUI", &mut draft.url, false);
+            changed |= https_checkbox(ui, &mut draft.url);
             changed |= secret_field(ui, "Clé API", &mut draft.api_key, show_api_key);
             changed |= ui
                 .checkbox(
@@ -668,6 +670,43 @@ fn text_field(ui: &mut egui::Ui, label: &str, value: &mut String, password: bool
     let edit = egui::TextEdit::singleline(value).desired_width(f32::INFINITY);
     let edit = if password { edit.password(true) } else { edit };
     ui.add(edit).changed()
+}
+
+/// Checkbox that switches the GUI address between `http://` and `https://`.
+/// The box is checked when the current address starts with `https://`, so a
+/// saved or detected HTTPS address is shown correctly on start.
+fn https_checkbox(ui: &mut egui::Ui, url: &mut String) -> bool {
+    let mut https = url_is_https(url);
+    if ui.checkbox(&mut https, "Utiliser HTTPS").changed() {
+        set_url_https(url, https)
+    } else {
+        false
+    }
+}
+
+fn url_is_https(url: &str) -> bool {
+    url.trim().to_ascii_lowercase().starts_with("https://")
+}
+
+/// Replaces the scheme of the GUI address. Adds a scheme when there is none.
+fn set_url_https(url: &mut String, https: bool) -> bool {
+    let trimmed = url.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let scheme = if https { "https" } else { "http" };
+    let rest = if let Some(rest) = lower.strip_prefix("https://") {
+        &trimmed[trimmed.len() - rest.len()..]
+    } else if let Some(rest) = lower.strip_prefix("http://") {
+        &trimmed[trimmed.len() - rest.len()..]
+    } else {
+        let new = format!("{scheme}://{trimmed}");
+        let changed = *url != new;
+        *url = new;
+        return changed;
+    };
+    let new = format!("{scheme}://{rest}");
+    let changed = *url != new;
+    *url = new;
+    changed
 }
 
 fn secret_field(ui: &mut egui::Ui, label: &str, value: &mut String, show: &mut bool) -> bool {
@@ -947,6 +986,31 @@ mod tests {
         assert_eq!(app.screen(), Screen::Wizard);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn https_checkbox_switches_the_url_scheme() {
+        let mut url = "http://localhost:8384".to_string();
+        assert!(!url_is_https(&url));
+        assert!(set_url_https(&mut url, true));
+        assert_eq!(url, "https://localhost:8384");
+        assert!(url_is_https(&url));
+        assert!(!set_url_https(&mut url, true));
+        assert!(set_url_https(&mut url, false));
+        assert_eq!(url, "http://localhost:8384");
+
+        // Detected HTTPS config keeps its scheme and is recognised on start.
+        let mut url = "HTTPS://192.168.1.10:8384".to_string();
+        assert!(url_is_https(&url));
+        assert!(set_url_https(&mut url, false));
+        assert_eq!(url, "http://192.168.1.10:8384");
+
+        // Address typed without a scheme gets one.
+        let mut url = "127.0.0.1:8384".to_string();
+        assert!(set_url_https(&mut url, true));
+        assert_eq!(url, "https://127.0.0.1:8384");
+        assert!(!url_is_https("http://localhost:8384"));
+        assert!(!url_is_https(""));
     }
 
     #[test]
