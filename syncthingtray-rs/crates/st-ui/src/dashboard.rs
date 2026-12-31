@@ -3035,18 +3035,24 @@ impl Tone {
         }
     }
 
-    /// Foreground icon color and soft background for the current theme.
-    fn colors(self, accent: Color32, dark: bool) -> (Color32, Color32) {
-        let base = match self {
-            Tone::Blue => accent,
-            Tone::Green => theme::SECONDARY,
-            Tone::Amber => theme::WARNING,
-            Tone::Violet => theme::VIOLET,
-            Tone::Rose => theme::ROSE,
+    /// Foreground icon color and soft background for the current theme, like
+    /// the course badge palette of the reference design (soft background,
+    /// dark ink in light mode; dark background, light ink in dark mode).
+    fn colors(self, _accent: Color32, dark: bool) -> (Color32, Color32) {
+        let (light_bg, light_fg, dark_bg, dark_fg) = match self {
+            Tone::Blue => (0xe3edfd, 0x1a56c4, 0x1d2b42, 0x9cc0ff),
+            Tone::Green => (0xe3f4e8, 0x137333, 0x1b3224, 0x7fd69a),
+            Tone::Amber => (0xfeefe0, 0x9a4a00, 0x3a2b1c, 0xffb871),
+            Tone::Violet => (0xf0eefa, 0x5b4bb7, 0x2a2640, 0xc2b8ff),
+            Tone::Rose => (0xfdecf6, 0xa02a6e, 0x3a2232, 0xff9fd3),
         };
-        let fg = theme::accent_text(base, dark);
-        let bg = base.gamma_multiply(if dark { 0.24 } else { 0.14 });
-        (fg, bg)
+        let rgb =
+            |value: u32| Color32::from_rgb((value >> 16) as u8, (value >> 8) as u8, value as u8);
+        if dark {
+            (rgb(dark_fg), rgb(dark_bg))
+        } else {
+            (rgb(light_fg), rgb(light_bg))
+        }
     }
 }
 

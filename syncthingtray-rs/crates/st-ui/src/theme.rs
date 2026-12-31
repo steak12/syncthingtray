@@ -11,16 +11,18 @@ use egui::epaint::Shadow;
 use egui::{Color32, CornerRadius, Margin, Stroke};
 use st_core::settings::ThemeMode;
 
-pub const LIGHT_BACKGROUND: Color32 = Color32::from_rgb(0xf4, 0xf6, 0xfb);
+// Surfaces, borders and text colors come from the reference application
+// (`blackboard-sync`, Windows theme: LIGHT and DARK tables).
+pub const LIGHT_BACKGROUND: Color32 = Color32::from_rgb(0xf3, 0xf5, 0xf8);
 pub const LIGHT_SURFACE: Color32 = Color32::from_rgb(0xff, 0xff, 0xff);
-pub const LIGHT_BORDER: Color32 = Color32::from_rgb(0xe6, 0xea, 0xf2);
-pub const DARK_BACKGROUND: Color32 = Color32::from_rgb(0x0f, 0x13, 0x1a);
-pub const DARK_SURFACE: Color32 = Color32::from_rgb(0x17, 0x1c, 0x26);
-pub const DARK_BORDER: Color32 = Color32::from_rgb(0x29, 0x31, 0x42);
-/// Default accent of the light theme: the soft blue of the reference design.
-pub const ACCENT: Color32 = Color32::from_rgb(0x2f, 0x6b, 0xf5);
+pub const LIGHT_BORDER: Color32 = Color32::from_rgb(0xdc, 0xe2, 0xeb);
+pub const DARK_BACKGROUND: Color32 = Color32::from_rgb(0x17, 0x1b, 0x22);
+pub const DARK_SURFACE: Color32 = Color32::from_rgb(0x20, 0x26, 0x30);
+pub const DARK_BORDER: Color32 = Color32::from_rgb(0x39, 0x43, 0x52);
+/// Default accent of the light theme: the blue of the reference design.
+pub const ACCENT: Color32 = Color32::from_rgb(0x28, 0x64, 0xc5);
 /// Default accent of the dark theme.
-pub const ACCENT_DARK: Color32 = Color32::from_rgb(0x7d, 0xa6, 0xff);
+pub const ACCENT_DARK: Color32 = Color32::from_rgb(0x8a, 0xb4, 0xf8);
 /// Success color: up-to-date folders, connected devices, checks.
 pub const SECONDARY: Color32 = Color32::from_rgb(0x1f, 0xa9, 0x71);
 pub const ERROR: Color32 = Color32::from_rgb(0xe5, 0x48, 0x4d);
@@ -34,8 +36,8 @@ pub const BUTTON_RADIUS: u8 = 10;
 pub const NAV_RADIUS: u8 = 12;
 /// Suggested accent colors, shown as clickable swatches in the settings.
 pub const ACCENT_CHOICES: [&str; 10] = [
-    "#2f6bf5", // blue (default)
-    "#2563eb", // deep blue
+    "#2864c5", // blue (default, reference accent)
+    "#8ab4f8", // light blue (reference accent in dark mode)
     "#0ea5e9", // cyan
     "#12b5a5", // turquoise
     "#16a34a", // green
@@ -138,11 +140,11 @@ pub fn apply(ctx: &egui::Context, mode: ThemeMode, accent_setting: &str) -> bool
                 DARK_BACKGROUND,
                 DARK_SURFACE,
                 DARK_BORDER,
-                Color32::from_rgb(0xe8, 0xec, 0xf5),
-                Color32::from_rgb(0x98, 0xa2, 0xb5),
-                Color32::from_rgb(0x22, 0x2a, 0x38),
-                Color32::from_rgb(0x11, 0x16, 0x1f),
-                Color32::from_rgb(0x1c, 0x23, 0x30),
+                Color32::from_rgb(0xed, 0xf1, 0xf7),
+                Color32::from_rgb(0xa1, 0xad, 0xbd),
+                Color32::from_rgb(0x2a, 0x33, 0x40),
+                Color32::from_rgb(0x14, 0x19, 0x21),
+                Color32::from_rgb(0x26, 0x2e, 0x3b),
                 Color32::from_black_alpha(70),
                 Color32::from_black_alpha(110),
             )
@@ -151,11 +153,11 @@ pub fn apply(ctx: &egui::Context, mode: ThemeMode, accent_setting: &str) -> bool
                 LIGHT_BACKGROUND,
                 LIGHT_SURFACE,
                 LIGHT_BORDER,
-                Color32::from_rgb(0x10, 0x18, 0x28),
-                Color32::from_rgb(0x66, 0x70, 0x85),
-                Color32::from_rgb(0xee, 0xf2, 0xf8),
-                Color32::from_rgb(0xf7, 0xf9, 0xfc),
-                Color32::from_rgb(0xf5, 0xf7, 0xfb),
+                Color32::from_rgb(0x20, 0x2b, 0x3c),
+                Color32::from_rgb(0x66, 0x73, 0x86),
+                Color32::from_rgb(0xed, 0xf2, 0xf8),
+                Color32::from_rgb(0xff, 0xff, 0xff),
+                Color32::from_rgb(0xf3, 0xf5, 0xf8),
                 Color32::from_black_alpha(16),
                 Color32::from_black_alpha(34),
             )
@@ -546,7 +548,7 @@ mod tests {
 
     #[test]
     fn hex_colors_and_defaults() {
-        assert_eq!(parse_hex("#2f6bf5"), Some(ACCENT));
+        assert_eq!(parse_hex("#2864c5"), Some(ACCENT));
         assert_eq!(parse_hex(" #1fa971 "), Some(SECONDARY));
         assert_eq!(parse_hex("#fff"), None);
         assert_eq!(parse_hex("rouge"), None);
