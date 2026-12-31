@@ -48,6 +48,8 @@ impl DesktopApp {
                 let _ = launcher.start(&program, &args, home.as_deref());
             }
         }
+        let running = launcher.is_running();
+        let _ = sender.send(Message::LauncherState(running));
         Self {
             app,
             runtime,
@@ -114,6 +116,46 @@ impl DesktopApp {
                     notice(&sender, format!("Impossible d'ouvrir le navigateur : {err}"), false);
                     ctx.request_repaint();
                 }
+            }
+            Action::Retry => {}
+            Action::RetryConnection(connection) => {
+                // "Réessayer" restarts the built-in Syncthing when it is
+                // enabled and not running yet, then reconnects at once.
+                if connection.launch_syncthing && !self.launcher.is_running() {
+                    match launch_action(&connection) {
+                        Ok(Action::LaunchSyncthing { program, args, home }) => {
+                            let result = {
+                                let _guard = self.runtime.enter();
+                                self.launcher.start(&program, &args, home.as_deref())
+                            };
+                            let _ = sender.send(Message::LauncherStarted(
+                                result.map_err(|err| err.to_string()),
+                            ));
+                        }
+                        Ok(_) => {}
+                        Err(message) => {
+                            let _ = sender.send(Message::LauncherStarted(Err(message)));
+                        }
+                    }
+                }
+                self.start_session(connection, &ctx);
+                ctx.request_repaint();
+            }
+            Action::StopSyncthing => {
+                let result = self.launcher.kill();
+                let _ = sender.send(Message::LauncherStopped(result.map_err(|err| err.to_string())));
+                ctx.request_repaint();
+            }
+            Action::PickBinary => {
+                self.runtime.spawn(async move {
+                    let picked = rfd::AsyncFileDialog::new()
+                        .set_title("Choisir le binaire Syncthing")
+                        .pick_file()
+                        .await;
+                    let path = picked.map(|file| file.path().display().to_string());
+                    let _ = sender.send(Message::BinaryPicked(path));
+                    ctx.request_repaint();
+                });
             }
         }
     }

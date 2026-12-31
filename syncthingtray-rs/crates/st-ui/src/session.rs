@@ -633,6 +633,11 @@ fn config_error(err: &Error, url: &str) -> String {
         Error::Http {
             status, body, ..
         } if !body.is_empty() && !matches!(status, 401 | 403 | 404) => {
+            let lower = body.to_lowercase();
+            if lower.contains("check digit") || lower.contains("invalid device id") {
+                // Syncthing answers in English: show a clear French message.
+                return "L'identifiant de l'appareil n'est pas valide. Copie l'identifiant complet de l'autre appareil (56 caractères, lettres et chiffres de 2 à 7).".to_string();
+            }
             format!("Syncthing a refusé la modification (HTTP {status}) : {body}")
         }
         _ => crate::wizard::friendly_error(err, url),

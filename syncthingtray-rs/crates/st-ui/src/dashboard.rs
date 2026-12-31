@@ -381,14 +381,12 @@ fn overview_subtitle(snapshot: Option<&SessionSnapshot>) -> String {
     )
 }
 
-/// Round avatar of the header with the initials of this device (or of its ID
-/// when it has no name yet).
+/// Round button of the header with a QR code icon: opens the device ID window.
 fn avatar_button(
     ui: &mut egui::Ui,
-    snapshot: Option<&SessionSnapshot>,
+    _snapshot: Option<&SessionSnapshot>,
     accent: Color32,
 ) -> egui::Response {
-    let initials = device_initials(snapshot);
     let (rect, response) = ui.allocate_exact_size(egui::vec2(36.0, 36.0), egui::Sense::click());
     if ui.is_rect_visible(rect) {
         let fill = if response.hovered() {
@@ -398,60 +396,17 @@ fn avatar_button(
         };
         let painter = ui.painter();
         painter.circle_filled(rect.center(), 18.0, fill);
-        painter.text(
-            rect.center(),
-            egui::Align2::CENTER_CENTER,
-            initials,
-            egui::FontId::proportional(12.5),
+        let icon_rect = egui::Rect::from_center_size(rect.center(), egui::vec2(18.0, 18.0));
+        icons::paint(
+            painter,
+            icon_rect,
+            Icon::Qr,
             theme::accent_text(accent, ui.visuals().dark_mode),
         );
     }
     response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text("Identifiant de l'appareil")
-}
-
-fn device_initials(snapshot: Option<&SessionSnapshot>) -> String {
-    let name = snapshot.and_then(|snapshot| {
-        snapshot
-            .devs
-            .iter()
-            .find(|dev| dev.id == snapshot.my_id)
-            .map(|dev| dev.display_name().to_string())
-            .filter(|name| !name.trim().is_empty())
-    });
-    if let Some(name) = name {
-        let words: Vec<&str> = name.split_whitespace().collect();
-        let initials: String = match words.as_slice() {
-            [] => String::new(),
-            [one] => one
-                .chars()
-                .filter(|c| c.is_alphanumeric())
-                .take(2)
-                .collect(),
-            many => many
-                .iter()
-                .take(2)
-                .filter_map(|word| word.chars().find(|c| c.is_alphanumeric()))
-                .collect(),
-        };
-        if !initials.is_empty() {
-            return initials.to_uppercase();
-        }
-    }
-    let id = snapshot
-        .map(|snapshot| snapshot.my_id.as_str())
-        .unwrap_or("");
-    let short: String = id
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric())
-        .take(2)
-        .collect();
-    if short.is_empty() {
-        "ST".to_string()
-    } else {
-        short.to_uppercase()
-    }
 }
 
 /// True when every folder and every remote device is paused.
@@ -907,7 +862,9 @@ fn offline_card(
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if theme::soft_button(ui, "Réessayer", accent, true).clicked() {
-                    actions.push(Action::Session(Command::Refresh));
+                    // Starts the built-in Syncthing again when it is enabled,
+                    // then reconnects (done by the application shell).
+                    actions.push(Action::Retry);
                 }
             });
         });
@@ -1938,12 +1895,12 @@ pub fn editors_ui(
 // this thread. Filled only in tests.
 #[cfg(test)]
 thread_local! {
-    static MODAL_SIZES: std::cell::RefCell<Vec<(String, f32, f32)>> =
+    static MODAL_SIZES: std::cell::RefCell<Vec<(String, f32, f32, f32)>> =
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
 #[cfg(test)]
-pub(crate) fn modal_sizes() -> Vec<(String, f32, f32)> {
+pub(crate) fn modal_sizes() -> Vec<(String, f32, f32, f32)> {
     MODAL_SIZES.with(|sizes| sizes.borrow().clone())
 }
 
@@ -1953,15 +1910,14 @@ pub(crate) fn clear_modal_sizes() {
 }
 
 /// Frame and backdrop shared by the folder, device and device ID windows.
-/// The window takes most of the available width and, when `fill` is true, the
-/// whole available height so the form fits without a scrollbar. It scrolls
-/// only when the screen is too small for the form.
+/// The window takes most of the available width and only the height its
+/// content needs, up to the available height: no scrollbar unless the screen
+/// is too small for the form.
 /// Returns the content height and the visible height, used by the tests.
 fn editor_modal(
     ctx: &egui::Context,
     id: &str,
     _accent: Color32,
-    fill: bool,
     add_contents: impl FnOnce(&mut egui::Ui),
 ) -> (f32, f32) {
     let style = ctx.global_style();
@@ -1971,26 +1927,41 @@ fn editor_modal(
         .stroke(egui::Stroke::new(1.0, style.visuals.window_stroke.color));
     let screen = ctx.content_rect();
     let width = (screen.width() - 120.0).clamp(360.0, 820.0);
-    // The window must start tall enough: on the first frame its size limits
-    // the scroll area, and the small default size would show a scrollbar even
-    // when the form fits on the screen.
-    let max_height = (screen.height() - 40.0 - 24.0).max(240.0);
+    let max_height = (screen.height() - 40.0 - 24.0).max(200.0);
     let modal_id = egui::Id::unique(id);
+    // An Area remembers the size of its last frame. Because the scroll area
+    // is bounded by that remembered size, the window would stay small after
+    // the main window was made smaller then bigger again, and would not grow
+    // when an error message appears. Ask for a fresh sizing pass when the
+    // main window settled on a new size or when the content outgrew the
+    // visible height while it still fits the screen.
+    let fit_key = modal_id.with("fit");
+    let screen_size = screen.size();
+    // (previous screen size, screen size of the last sizing, content, visible)
+    let prev = ctx.data_mut(|data| data.get_temp::<(egui::Vec2, egui::Vec2, f32, f32)>(fit_key));
+    let need_pass = match prev {
+        Some((prev_screen, sized_screen, content, visible)) => {
+            let stable = (prev_screen - screen_size).length() < 0.5;
+            let resized = (sized_screen - screen_size).length() >= 0.5;
+            let grew = content > visible + 0.5 && content <= max_height + 0.5;
+            stable && (resized || grew)
+        }
+        None => false,
+    };
     let area = egui::Modal::default_area(modal_id)
-        .default_size(egui::vec2(width + 40.0, max_height + 40.0));
+        .default_size(egui::vec2(width + 44.0, max_height + 44.0))
+        .sizing_pass(need_pass);
     let response = egui::Modal::new(modal_id)
         .area(area)
         .backdrop_color(Color32::from_black_alpha(160))
         .frame(frame)
         .show(ctx, |ui| {
             ui.set_width(width);
-            if fill {
-                // Tighter spacing keeps the form short and easy to read.
-                ui.spacing_mut().item_spacing.y = 5.0;
-                ui.spacing_mut().button_padding = egui::vec2(8.0, 3.0);
-            }
+            // Tighter spacing keeps the form short and easy to read.
+            ui.spacing_mut().item_spacing.y = 5.0;
+            ui.spacing_mut().button_padding = egui::vec2(8.0, 3.0);
             egui::ScrollArea::vertical()
-                .auto_shrink([false, !fill])
+                .auto_shrink([false, true])
                 .max_height(max_height)
                 .show(ui, add_contents)
         });
@@ -1998,12 +1969,28 @@ fn editor_modal(
         response.inner.content_size.y,
         response.inner.inner_rect.height(),
     );
-    #[cfg(test)]
-    MODAL_SIZES.with(|sizes| {
-        sizes
-            .borrow_mut()
-            .push((id.to_string(), result.0, result.1));
+    let sized_screen = match prev {
+        Some((_, sized_screen, _, _)) if !need_pass => sized_screen,
+        _ => screen_size,
+    };
+    ctx.data_mut(|data| {
+        data.insert_temp(
+            fit_key,
+            (screen_size, sized_screen, result.0, result.1),
+        );
     });
+    #[cfg(test)]
+    {
+        let window = ctx
+            .memory(|memory| memory.area_rect(modal_id))
+            .map(|rect| rect.height())
+            .unwrap_or(0.0);
+        MODAL_SIZES.with(|sizes| {
+            sizes
+                .borrow_mut()
+                .push((id.to_string(), result.0, result.1, window));
+        });
+    }
     result
 }
 
@@ -2055,10 +2042,10 @@ pub fn resolve_folder_path(input: &str, home: Option<&Path>) -> Result<String, S
         .chars()
         .any(|c| c.is_control() || matches!(c, '<' | '>' | '"' | '|' | '?' | '*'))
     {
-        return Err(
-            "Le chemin contient un caractère interdit. Indique un chemin complet, par exemple C:\\Users\\Morgan\\Documents."
-                .to_string(),
-        );
+        return Err(format!(
+            "Le chemin contient un caractère interdit (< > \" | ? *). Indique un chemin complet, par exemple {}.",
+            path_example(home)
+        ));
     }
     let expanded: PathBuf = if path == "~" || path.starts_with("~/") || path.starts_with("~\\") {
         let Some(home) = home else {
@@ -2084,12 +2071,24 @@ pub fn resolve_folder_path(input: &str, home: Option<&Path>) -> Result<String, S
         PathBuf::from(path)
     };
     if !expanded.is_absolute() {
-        return Err(
-            "Indique un chemin complet, par exemple C:\\Users\\moi\\Documents ou ~/Sync/Documents."
-                .to_string(),
-        );
+        return Err(format!(
+            "Indique un chemin complet, par exemple {} ou ~/Sync/Documents.",
+            path_example(home)
+        ));
     }
     Ok(expanded.display().to_string())
+}
+
+/// Folder used in the path messages: the real home folder of the user when it
+/// is known, so the example matches this machine.
+fn path_example(home: Option<&Path>) -> String {
+    match home {
+        Some(home) if !home.as_os_str().is_empty() => {
+            home.join("Documents").display().to_string()
+        }
+        _ if cfg!(windows) => "C:\\Users\\moi\\Documents".to_string(),
+        _ => "/home/moi/Documents".to_string(),
+    }
 }
 
 /// Checks the folder editor before a request is sent.
@@ -2131,7 +2130,7 @@ fn folder_editor_ui(
     let mut cancel_create = false;
     let mut delete = false;
     let mut path_changed = false;
-    editor_modal(ctx, "folder_editor", accent, true, |ui| {
+    editor_modal(ctx, "folder_editor", accent, |ui| {
         section_title(
             ui,
             if editing {
@@ -2166,7 +2165,10 @@ fn folder_editor_ui(
         path_changed = form_text(ui, "Chemin", &mut editor.path);
         hint(
             ui,
-            "Chemin complet (C:\\Users\\Morgan\\Documents) ou ~ pour ton dossier personnel (~/Sync/Documents).",
+            &format!(
+                "Chemin complet ({}) ou ~ pour ton dossier personnel (~/Sync/Documents).",
+                path_example(home.as_deref())
+            ),
         );
         form_row(ui, "Type", |ui| {
             egui::ComboBox::from_id_salt("folder_editor_type")
@@ -2385,8 +2387,20 @@ fn folder_editor_ui(
     }
 }
 
+/// Checks the shape of a Syncthing device ID: 56 characters of the base32
+/// alphabet (letters A to Z and digits 2 to 7). An incomplete or invented ID
+/// is refused before sending. The check digit is verified by Syncthing; its
+/// refusal is shown in French by the session (`config_error`).
+fn valid_device_id(id: &str) -> bool {
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+    id.len() == 56 && id.bytes().all(|byte| ALPHABET.contains(&byte))
+}
+
 /// Checks the device editor before a request is sent.
-fn device_editor_error(editor: &DeviceEditor, snapshot: &SessionSnapshot) -> Option<&'static str> {
+fn device_editor_error(
+    editor: &DeviceEditor,
+    snapshot: &SessionSnapshot,
+) -> Option<&'static str> {
     let id = editor.id.trim();
     if id.is_empty() {
         return Some("L'identifiant de l'appareil est obligatoire.");
@@ -2394,8 +2408,15 @@ fn device_editor_error(editor: &DeviceEditor, snapshot: &SessionSnapshot) -> Opt
     if id == snapshot.my_id {
         return Some("Cet identifiant est celui de cet appareil.");
     }
-    if editor.original_id.is_none() && snapshot.devs.iter().any(|dev| dev.id == id) {
-        return Some("Un appareil avec cet identifiant existe déjà.");
+    if editor.original_id.is_none() {
+        if !valid_device_id(id) {
+            return Some(
+                "Identifiant d'appareil invalide. Copie l'identifiant complet de l'autre appareil (56 caractères, lettres et chiffres de 2 à 7).",
+            );
+        }
+        if snapshot.devs.iter().any(|dev| dev.id == id) {
+            return Some("Un appareil avec cet identifiant existe déjà.");
+        }
     }
     None
 }
@@ -2416,7 +2437,7 @@ fn device_editor_ui(
     let mut confirm_delete = false;
     let mut cancel_delete = false;
     let mut delete = false;
-    editor_modal(ctx, "device_editor", accent, true, |ui| {
+    editor_modal(ctx, "device_editor", accent, |ui| {
         section_title(
             ui,
             if editing {
@@ -2440,7 +2461,7 @@ fn device_editor_ui(
             form_text(ui, "Identifiant", &mut editor.id);
             hint(
                 ui,
-                "ID de l'autre appareil. Affiche le tien avec « Identifiant de l'appareil » en haut à droite.",
+                "Colle l'identifiant complet de l'autre appareil (56 caractères). Affiche le tien avec l'icône QR en haut à droite.",
             );
         }
         form_text(ui, "Nom", &mut editor.name);
@@ -2599,7 +2620,7 @@ fn device_id_ui(
     let copied = mgmt.device_id_copied;
     let mut close = false;
     let mut copy = false;
-    editor_modal(ctx, "device_id", accent, false, |ui| {
+    editor_modal(ctx, "device_id", accent, |ui| {
         section_title(ui, &title);
         ui.add_space(8.0);
         if id.is_empty() {
@@ -2823,7 +2844,7 @@ pub fn journal_ui(
         .size(13.0)
         .color(muted),
     );
-    ui.add_space(14.0);
+    ui.add_space(10.0);
     theme::card(ui, |ui| {
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
@@ -2866,30 +2887,39 @@ pub fn journal_ui(
             return;
         }
         let shown = log.len().min(500);
+        ui.spacing_mut().item_spacing.y = 0.0;
         for (index, entry) in log.iter().rev().take(shown).enumerate() {
             let (level, color) = log_level(entry.level);
             let line = log_line_text(entry);
             let response = Frame::new()
-                .inner_margin(Margin::symmetric(2, 2))
+                .inner_margin(Margin::symmetric(2, 1))
                 .show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
-                    ui.horizontal_top(|ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
                         time_pill(ui, &log_time(&entry.when));
                         tag(ui, level, color);
                         let text_width = (ui.available_width() - 4.0).max(100.0);
                         ui.vertical(|ui| {
                             ui.set_width(text_width);
-                            ui.spacing_mut().item_spacing.y = 2.0;
+                            ui.spacing_mut().item_spacing.y = 1.0;
                             if !entry.logger_name.is_empty() {
                                 ui.label(
                                     RichText::new(&entry.logger_name)
-                                        .size(11.5)
+                                        .size(11.0)
                                         .color(muted)
                                         .monospace(),
                                 );
                             }
                             ui.add(
-                                egui::Label::new(RichText::new(&entry.message).size(13.0)).wrap(),
+                                egui::Label::new(
+                                    RichText::new(&entry.message).size(12.5).color(if entry.level >= 3 {
+                                        color
+                                    } else {
+                                        ui.visuals().text_color()
+                                    }),
+                                )
+                                .wrap(),
                             );
                         });
                     });
@@ -2899,18 +2929,20 @@ pub fn journal_ui(
                 copy_item(ui, "Copier la ligne", &line);
             });
             if index + 1 < shown {
-                ui.add_space(8.0);
+                ui.add_space(3.0);
                 ui.separator();
-                ui.add_space(8.0);
+                ui.add_space(3.0);
             }
         }
     });
 }
 
+/// Label and color of a log level. Each level has its own color (neutral for
+/// debug, blue for info, orange for warnings, red for errors).
 fn log_level(level: i32) -> (&'static str, Color32) {
     match level {
-        i32::MIN..=0 => ("DEBUG", Color32::GRAY),
-        1 => ("INFO", Color32::GRAY),
+        i32::MIN..=0 => ("DEBUG", Color32::from_rgb(0x7a, 0x82, 0x8f)),
+        1 => ("INFO", Color32::from_rgb(0x2f, 0x6b, 0xf5)),
         2 => ("AVERT.", theme::WARNING),
         _ => ("ERREUR", theme::ERROR),
     }
@@ -3381,6 +3413,12 @@ mod tests {
         assert_eq!(short_id("ABCDEFG"), "ABCDEFG");
         assert_eq!(log_level(3).0, "ERREUR");
         assert_eq!(log_level(1).0, "INFO");
+        // The log time is shown in the local time zone, not in UTC.
+        let local = chrono::DateTime::parse_from_rfc3339("2026-12-30T18:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Local)
+            .format("%H:%M:%S")
+            .to_string();
         assert_eq!(
             log_line_text(&LogEntry {
                 when: "2026-12-30T18:00:00Z".to_string(),
@@ -3388,7 +3426,7 @@ mod tests {
                 level: 2,
                 logger_name: "main".to_string(),
             }),
-            "18:00:00 AVERT. main prêt"
+            format!("{local} AVERT. main prêt")
         );
     }
 
@@ -3463,6 +3501,9 @@ mod tests {
         // Syncthing: it is refused with a clear message.
         let err = resolve_folder_path("test", Some(home)).unwrap_err();
         assert!(err.contains("chemin complet"), "{err}");
+        // The example uses the real home folder of the user.
+        assert!(err.contains("/home/morgan/Documents"), "{err}");
+        assert!(!err.contains("C:\\Users"), "{err}");
         let err = resolve_folder_path("../Partages/Exemple", Some(home)).unwrap_err();
         assert!(err.contains("chemin complet"), "{err}");
         let err = resolve_folder_path("~moi/test", Some(home)).unwrap_err();
@@ -3491,7 +3532,7 @@ mod tests {
         for _ in 0..3 {
             let mut output = ctx.run_ui(input.clone(), |ui| {
                 let ui_ctx = ui.ctx().clone();
-                sizes = editor_modal(&ui_ctx, "test_modal", Color32::GRAY, true, |ui| {
+                sizes = editor_modal(&ui_ctx, "test_modal", Color32::GRAY, |ui| {
                     // A form as tall as the folder editor.
                     for _ in 0..30 {
                         ui.label("Ligne du formulaire");
@@ -3505,6 +3546,68 @@ mod tests {
         assert!(
             content <= visible + 0.5,
             "the modal scrolls: content {content} > visible {visible}"
+        );
+    }
+
+    #[test]
+    fn device_ids_are_checked_before_sending() {
+        let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+        let valid: String = (0..56)
+            .map(|index| alphabet[index % alphabet.len()] as char)
+            .collect();
+        assert!(valid_device_id(&valid));
+        assert!(!valid_device_id(&valid[..55]));
+        assert!(!valid_device_id("test"));
+        assert!(!valid_device_id(&valid.to_lowercase()));
+        assert!(!valid_device_id("POBSXEU4PZMCJIC3RRXYOSRK7ANHYT6EGDESDKZ3D4NNQZYC2TU63VAV1"));
+        // A new device starts with an empty ID: the user pastes the other one.
+        assert!(DeviceEditor::new().id.is_empty());
+    }
+
+    #[test]
+    fn editor_modal_recovers_its_size_after_the_window_grows() {
+        let ctx = egui::Context::default();
+        let run = |width: f32, height: f32| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(width, height),
+                )),
+                time: Some(0.0),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                let ui_ctx = ui.ctx().clone();
+                editor_modal(&ui_ctx, "resize_modal", Color32::GRAY, |ui| {
+                    for _ in 0..30 {
+                        ui.label("Ligne du formulaire");
+                    }
+                });
+            });
+            output.textures_delta.clear();
+        };
+        // Settle the window at the content size on a tall screen.
+        for _ in 0..4 {
+            run(1040.0, 720.0);
+        }
+        let full = {
+            let sizes = modal_sizes();
+            sizes.last().unwrap().2
+        };
+        // Shrink the main window: the modal is clamped to the small screen.
+        for _ in 0..4 {
+            run(1040.0, 300.0);
+        }
+        let small = modal_sizes().last().unwrap().2;
+        assert!(small < full, "modal did not shrink: {small} vs {full}");
+        // Grow the main window again: the modal takes its normal size back.
+        for _ in 0..6 {
+            run(1040.0, 720.0);
+        }
+        let grown = modal_sizes().last().unwrap().2;
+        assert!(
+            (grown - full).abs() < 2.0,
+            "modal stayed small after growing: {grown} vs {full}"
         );
     }
 
