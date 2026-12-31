@@ -66,18 +66,34 @@ The `st-android` crate is added in step 5.
 ## `st-ui` and `st-desktop`
 
 - Main desktop interface:
-  - summary bar at the top: connection state, completion, folders, connected
-    devices, traffic and needed bytes; the connection error with "Réessayer"
-    when offline; and "Identifiant de l'appareil" at the top right, which opens
-    a window with the ID of this device, its QR code, a copy button and a close
-    button (Escape also closes it), like the Syncthing web interface;
-  - sidebar: overview, folders, devices, journal and settings;
-  - overview: quick actions (scan all, pause/resume all, refresh, web GUI),
-    errors with "Effacer les erreurs", compact folders and devices, downloads
-    and recent changes. Traffic is only shown in the summary bar;
-  - folders: status, progress, sizes, last scan, last file, shared devices,
-    remote completions, item errors, and actions (scan, pause/resume, open the
-    folder in the file manager, edit). "Ajouter un dossier" opens a large modal
+  - design taken from the "Course Sync" reference: pale `#f4f6fb` background,
+    white rounded cards with a thin `#e6eaf2` border, soft accent `#2f6bf5`,
+    pill buttons, pastel icon tiles and a 216 px left sidebar; the dark theme
+    uses the same layout with dark tokens;
+  - left sidebar: painted logo and "Syncthing Tray", white "Ouvrir Syncthing"
+    button (web GUI), navigation pills (Vue d'ensemble, Dossiers, Appareils,
+    Journal), and connection state with the Syncthing version at the bottom;
+  - global header above every page: "Bonjour" / "Bonsoir" greeting with a
+    subtitle on the overview, simple page titles elsewhere; round buttons for
+    pause/resume, settings (gear) and an avatar with the initials of this
+    device, which opens the device ID window (ID of this device, QR code, copy
+    and close buttons, Escape also closes it, like the Syncthing web
+    interface); the page action ("Ajouter un dossier", "Ajouter un appareil")
+    sits at the right of the title on the list pages;
+  - overview: two columns when the window is at least 660 px wide, stacked
+    otherwise. Left: main status card ("À jour", "Synchronisation en cours",
+    …) with completion, traffic (reçu / envoyé) and bytes still to receive,
+    the folder list with progress, "Tout analyser" and "Voir tout"; downloads
+    in progress; "Actions rapides" (scan all, pause/resume all, refresh, web
+    GUI). Right: "Appareils" and "Changements récents". Errors with "Effacer
+    les erreurs" stay at the top; when offline the status card shows the
+    connection error with "Réessayer";
+  - folders: one white card with a row per folder: pause switch on the left
+    (like the course switches of the reference design), name, path, status and
+    type tags, progress, sizes, last scan, last file, shared devices, remote
+    completions, item errors, and a "Modifier" button on the right; the
+    right-click menu stays available on the whole row. "Ajouter un dossier"
+    opens a large modal
     window (generated share ID, label, path, type and devices to share with)
     over a darkened interface. The window takes most of the available width and
     shows the sharing checkboxes in two columns to avoid scrolling. Escape acts
@@ -91,8 +107,10 @@ The `st-android` crate is added in step 5.
     If the folder does not exist on disk yet, the window asks before creating
     it ("Créer et enregistrer"); nothing is created on disk directly. The
     editor also deletes a folder after a confirmation; files on disk are kept;
-  - devices: status, connection, version, traffic, completion, pause/resume and
-    edit. "Ajouter un appareil" opens a modal window (device ID, name,
+  - devices: one white card with a row per device: pause switch on the left
+    (the current device shows a device tile instead), name, ID, status tag,
+    connection, version and traffic, completion, and "Modifier" on the right.
+    "Ajouter un appareil" opens a modal window (device ID, name,
     addresses and folders to share with) over a darkened interface; the ID is
     the ID of the other device, obtained when the two devices are paired, and
     Escape acts like "Annuler". It also deletes a device after a confirmation;
@@ -100,13 +118,18 @@ The `st-android` crate is added in step 5.
   - right-click menus on folders and devices (overview, folders and devices
     pages): scan, pause/resume, open folder, edit, delete, open the web GUI and
     copy the name, ID, path or address. Log lines have copy actions too;
-  - journal: Syncthing log with levels, a refresh button and "Copier tout". It
+  - journal: one white card with a row per log line: a pill with the time, a
+    level tag (INFO, AVERT., ERREUR), the logger name and the message, with
+    "Copier tout" and "Actualiser" at the top. It
     reads both the numeric levels of Syncthing v1 and the text levels of
     Syncthing v2 (`INFO`, `WARN`, ...), and null answers are shown as an empty
     log. Times are shown in the time zone of the user;
-  - settings page made of stacked cards with label / control rows: connection
-    (HTTP/HTTPS checkbox), built-in Syncthing, startup, interface (theme,
-    accent swatches), notifications and the button to restart the wizard. The
+  - settings page (gear button in the header): section captions ("Connexion",
+    "Syncthing intégré", "Démarrage", "Apparence", "Notifications",
+    "Assistant") above white cards with the label and its explanation on the
+    left and the control on the right: connection (address, HTTPS switch, API
+    key), built-in Syncthing, startup, interface (theme, accent swatches),
+    notifications and the button to restart the wizard. The
     fields edit a buffer: typing never restarts the session or tries a
     connection. There is no "Enregistrer" button: appearance, notification,
     launcher and startup changes are written to `settings.toml` at once;
@@ -116,8 +139,8 @@ The `st-android` crate is added in step 5.
     the new connection. The autostart entry follows the startup setting;
   - text can be selected with the mouse and copied with Ctrl+C; the right-click
     menus of the pages also provide "Copier" actions;
-  - cards take the full page width; the summary bar shows the state on one row
-    and fixed-width key figures below it.
+  - cards take the full page width of the page area; the first-run wizard
+    keeps its own layout but uses the same theme.
 - First-run wizard (four steps): welcome, connection (detect `config.xml`,
   test the connection), built-in Syncthing launcher and autostart, summary.
   "Terminer" goes back to the main interface (overview).

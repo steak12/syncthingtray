@@ -97,7 +97,7 @@ pub fn friendly_error(err: &Error, url: &str) -> String {
             "L'adresse « {value} » n'est pas valide. Exemple : http://localhost:8384"
         ),
         _ if err.is_unauthorized() => {
-            "Clé API refusée. Vérifie la clé dans Syncthing : Actions → Réglages → GUI.".to_string()
+            "Clé API refusée. Vérifie la clé dans Syncthing : Actions > Réglages > GUI.".to_string()
         }
         _ if err.is_not_found() => {
             "Cette adresse ne semble pas être une interface Syncthing (route introuvable)."
