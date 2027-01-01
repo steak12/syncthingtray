@@ -351,7 +351,7 @@ pub fn icon(ui: &mut Ui, icon: Icon, size: f32, color: Color32) -> Response {
 pub fn icon_tile(ui: &mut Ui, icon: Icon, fg: Color32, bg: Color32, size: f32) -> Response {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(size, size), Sense::hover());
     if ui.is_rect_visible(rect) {
-        let radius = (size * 0.30).round().clamp(6.0, 14.0) as u8;
+        let radius = (size * 0.30).round().clamp(8.0, 14.0) as u8;
         ui.painter()
             .rect_filled(rect, CornerRadius::same(radius), bg);
         let inner = size * 0.52;
@@ -416,6 +416,13 @@ pub fn round_button(
         let inner = 18.0;
         let icon_rect = Rect::from_center_size(rect.center(), egui::vec2(inner, inner));
         paint(painter, icon_rect, icon, fg);
+        if enabled && response.has_focus() {
+            painter.circle_stroke(
+                rect.center(),
+                size / 2.0 + 2.0,
+                egui::Stroke::new(2.0, accent),
+            );
+        }
     }
     let response = if enabled {
         response.on_hover_cursor(egui::CursorIcon::PointingHand)

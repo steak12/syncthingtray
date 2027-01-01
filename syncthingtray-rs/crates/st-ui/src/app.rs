@@ -348,8 +348,8 @@ impl StApp {
         let navigation_frame = egui::Frame::new()
             .fill(ui.visuals().panel_fill)
             .inner_margin(egui::Margin {
-                left: 18,
-                right: 14,
+                left: 20,
+                right: 16,
                 top: 20,
                 bottom: 16,
             });
@@ -366,31 +366,42 @@ impl StApp {
                         left: 28,
                         right: 28,
                         top: 24,
-                        bottom: 18,
+                        bottom: 20,
                     }),
             )
             .show(ui, |ui| {
-                if self.screen == Screen::Wizard {
-                    self.wizard_ui(ui, accent, &mut actions);
-                    return;
-                }
-                self.ensure_session(&mut actions);
-                // Title, subtitle and round controls (pause, settings, avatar)
-                // sit above every page, like in the reference application.
-                if let Some(target) = dashboard::header_ui(
-                    ui,
-                    self.page,
-                    self.session.as_deref(),
-                    accent,
-                    &mut actions,
-                    &mut self.management,
-                ) {
-                    self.navigate_to(target);
-                }
-                ui.add_space(18.0);
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| self.page_ui(ui, accent, &mut actions));
+                // Center the page and cap its width on wide windows.
+                let available = ui.available_width();
+                let content_width = available.min(theme::CONTENT_MAX_WIDTH);
+                let side = ((available - content_width) / 2.0).max(0.0);
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    ui.add_space(side);
+                    ui.vertical(|ui| {
+                        ui.set_width(content_width);
+                        if self.screen == Screen::Wizard {
+                            self.wizard_ui(ui, accent, &mut actions);
+                            return;
+                        }
+                        self.ensure_session(&mut actions);
+                        // Title, subtitle and round controls (pause, settings,
+                        // avatar) sit above every page.
+                        if let Some(target) = dashboard::header_ui(
+                            ui,
+                            self.page,
+                            self.session.as_deref(),
+                            accent,
+                            &mut actions,
+                            &mut self.management,
+                        ) {
+                            self.navigate_to(target);
+                        }
+                        ui.add_space(16.0);
+                        egui::ScrollArea::vertical()
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| self.page_ui(ui, accent, &mut actions));
+                    });
+                });
             });
         // Folder and device editors open as a modal window over the interface.
         dashboard::editors_ui(
@@ -449,9 +460,9 @@ impl StApp {
             Color32::from_rgb(0x23, 0x28, 0x31)
         };
         let icon_color = if ok {
-            theme::SECONDARY.gamma_multiply(fade)
+            theme::state_text(theme::SECONDARY, true).gamma_multiply(fade)
         } else {
-            theme::ERROR.gamma_multiply(fade)
+            theme::state_text(theme::ERROR, true).gamma_multiply(fade)
         };
         egui::Area::new(egui::Id::unique("app_toast"))
             .anchor(egui::Align2::RIGHT_BOTTOM, [-24.0, -24.0])
@@ -465,7 +476,7 @@ impl StApp {
                     .show(ui, |ui| {
                         ui.set_max_width(460.0);
                         ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 10.0;
+                            ui.spacing_mut().item_spacing.x = 8.0;
                             icons::icon(
                                 ui,
                                 if ok { Icon::Check } else { Icon::Alert },
@@ -475,7 +486,7 @@ impl StApp {
                             ui.add(
                                 egui::Label::new(
                                     RichText::new(text)
-                                        .size(13.5)
+                                        .size(13.0)
                                         .color(Color32::WHITE.gamma_multiply(fade)),
                                 )
                                 .wrap(),
@@ -701,7 +712,7 @@ impl StApp {
         if self.screen == Screen::Wizard {
             ui.label(
                 RichText::new("Assistant de démarrage")
-                    .size(13.5)
+                    .size(13.0)
                     .color(muted),
             );
             return;
@@ -741,7 +752,7 @@ impl StApp {
             let version = (!live.is_empty()).then_some(live);
             ui.label(
                 RichText::new(version.unwrap_or_else(|| "Syncthing Tray · Rust".to_string()))
-                    .size(11.0)
+                    .size(12.0)
                     .color(muted),
             );
             ui.add_space(2.0);
@@ -755,7 +766,7 @@ impl StApp {
                 let painter = ui.painter();
                 painter.circle_filled(rect.center(), 4.5, color.gamma_multiply(0.22));
                 painter.circle_filled(rect.center(), 3.0, color);
-                ui.label(RichText::new(label).size(11.5).color(muted));
+                ui.label(RichText::new(label).size(12.0).color(muted));
             });
         });
         if let Some(page) = target {
@@ -796,18 +807,27 @@ impl StApp {
         let mut start = false;
         theme::card(ui, |ui| {
             ui.heading("Bienvenue dans Syncthing Tray");
-            ui.add_space(6.0);
+            ui.add_space(8.0);
             ui.label(
                 "Cette application affiche l'état de Syncthing et permet de le piloter. \
                  Elle se connecte à Syncthing par son API REST : il faut son adresse et sa clé API.",
             );
-            ui.add_space(6.0);
+            ui.add_space(8.0);
             ui.label(
                 "L'assistant cherche l'installation de Syncthing sur cette machine, \
                  teste la connexion et règle le démarrage automatique.",
             );
-            ui.add_space(14.0);
-            if theme::primary_button(ui, "Commencer", accent).clicked() {
+            ui.add_space(16.0);
+            if theme::pill_button_sized(
+                ui,
+                "Commencer",
+                theme::PillKind::Primary,
+                accent,
+                true,
+                164.0,
+            )
+            .clicked()
+            {
                 start = true;
             }
         });
@@ -839,7 +859,7 @@ impl StApp {
             ui.heading("Connexion à Syncthing");
             ui.add_space(4.0);
             ui.label(info);
-            ui.add_space(6.0);
+            ui.add_space(8.0);
             changed |= text_field(ui, "Adresse du GUI", &mut draft.url, false);
             changed |= https_checkbox(ui, &mut draft.url);
             changed |= secret_field(ui, "Clé API", &mut draft.api_key, show_api_key);
@@ -882,15 +902,15 @@ impl StApp {
                 self.wizard_step = WizardStep::Welcome;
             }
             let can_continue = matches!(self.test, TestState::Ok);
-            if ui
-                .add_enabled(
-                    can_continue,
-                    egui::Button::new(RichText::new("Suivant").color(Color32::WHITE).strong())
-                        .fill(accent)
-                        .corner_radius(theme::BUTTON_RADIUS)
-                        .min_size(egui::vec2(120.0, 34.0)),
-                )
-                .clicked()
+            if theme::pill_button_sized(
+                ui,
+                "Suivant",
+                theme::PillKind::Primary,
+                accent,
+                can_continue,
+                170.0,
+            )
+            .clicked()
             {
                 self.wizard_step = WizardStep::Launcher;
             }
@@ -913,7 +933,16 @@ impl StApp {
             if ui.button("Retour").clicked() {
                 self.wizard_step = WizardStep::Connection;
             }
-            if theme::primary_button(ui, "Suivant", accent).clicked() {
+            if theme::pill_button_sized(
+                ui,
+                "Suivant",
+                theme::PillKind::Primary,
+                accent,
+                true,
+                170.0,
+            )
+            .clicked()
+            {
                 self.wizard_step = WizardStep::Finish;
             }
         });
@@ -935,11 +964,12 @@ impl StApp {
             "non".to_string()
         };
         let mut finish = false;
+        let dark = ui.visuals().dark_mode;
         theme::card(ui, |ui| {
             ui.label(
                 RichText::new("Dernière étape")
-                    .size(12.5)
-                    .color(accent)
+                    .size(12.0)
+                    .color(theme::accent_text(accent, dark))
                     .strong(),
             );
             ui.add_space(2.0);
@@ -947,12 +977,12 @@ impl StApp {
             ui.add_space(4.0);
             ui.label(
                 RichText::new("Vérifie les réglages ci-dessous, puis clique sur Terminer.")
-                    .size(15.0)
+                    .size(14.0)
                     .weak(),
             );
-            ui.add_space(14.0);
+            ui.add_space(16.0);
             ui.separator();
-            ui.add_space(10.0);
+            ui.add_space(12.0);
             summary_row(ui, "Adresse", &draft.connection.url);
             summary_row(ui, "Clé API", &key_state);
             summary_row(ui, "Syncthing intégré", &launcher_state);
@@ -967,7 +997,16 @@ impl StApp {
                 if draft.start_minimized { "oui" } else { "non" },
             );
             ui.add_space(16.0);
-            if theme::primary_button(ui, "Terminer", accent).clicked() {
+            if theme::pill_button_sized(
+                ui,
+                "Terminer",
+                theme::PillKind::Primary,
+                accent,
+                true,
+                170.0,
+            )
+            .clicked()
+            {
                 finish = true;
             }
         });
@@ -991,12 +1030,14 @@ impl StApp {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
             for tab in SettingsTab::ALL {
-                if settings_tab_button(ui, tab.label(), self.settings_tab == tab, accent).clicked() {
+                if settings_tab_button(ui, tab.label(), self.settings_tab == tab, accent).clicked()
+                {
                     self.settings_tab = tab;
                 }
             }
         });
-        ui.add_space(16.0);
+        ui.add_space(12.0);
+
         let mut commit_connection = false;
         match self.settings_tab {
             SettingsTab::Connection => {
@@ -1053,7 +1094,8 @@ impl StApp {
                         "Assistant de démarrage",
                         "Refais le choix de la connexion et du lancement de Syncthing.",
                         |ui| {
-                            if theme::soft_button(ui, "Relancer l'assistant", accent, true).clicked()
+                            if theme::soft_button(ui, "Relancer l'assistant", accent, true)
+                                .clicked()
                             {
                                 restart = true;
                             }
@@ -1111,7 +1153,7 @@ impl StApp {
         let mut commit = false;
         let mut test_clicked = false;
         theme::card(ui, |ui| {
-            let gap = 28.0;
+            let gap = 20.0;
             let col = ((ui.available_width() - gap) / 2.0).max(180.0);
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
@@ -1210,7 +1252,7 @@ impl StApp {
                 });
             });
             if !matches!(test, TestState::Idle) {
-                ui.add_space(10.0);
+                ui.add_space(12.0);
                 test_ui(ui, &test);
             }
         });
@@ -1232,7 +1274,8 @@ impl StApp {
     /// Syncthing).
     /// Returns `(start, restart, find)`.
     fn launcher_settings_ui(&mut self, ui: &mut egui::Ui) -> (bool, bool, bool) {
-        let accent = theme::accent_color(&self.settings_draft.accent, ui.visuals().dark_mode);
+        let dark = ui.visuals().dark_mode;
+        let accent = theme::accent_color(&self.settings_draft.accent, dark);
         let running = self.launcher_running;
         let done_done = self.just_done(DoneAction::Start) || self.just_done(DoneAction::Restart);
         let find_done = self.just_done(DoneAction::FindBinary);
@@ -1242,7 +1285,7 @@ impl StApp {
         let mut restart = false;
         let mut find = false;
         theme::card(ui, |ui| {
-            let gap = 28.0;
+            let gap = 20.0;
             let col = ((ui.available_width() - gap) / 2.0).max(180.0);
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
@@ -1265,9 +1308,9 @@ impl StApp {
                             "Vide = recherche automatique du binaire.",
                             |ui| {
                                 ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 6.0;
-                                    let button = 30.0;
-                                    let width = (ui.available_width() - button - 6.0).max(70.0);
+                                    ui.spacing_mut().item_spacing.x = 8.0;
+                                    let button = 32.0;
+                                    let width = (ui.available_width() - button - 8.0).max(70.0);
                                     ui.add(
                                         egui::TextEdit::singleline(&mut connection.syncthing_binary)
                                             .desired_width(width),
@@ -1316,7 +1359,7 @@ impl StApp {
                         "Démarre Syncthing, ou le redémarre s'il tourne déjà, avec les réglages ci-dessus.",
                         |ui| {
                             ui.horizontal_wrapped(|ui| {
-                                ui.spacing_mut().item_spacing.x = 10.0;
+                                ui.spacing_mut().item_spacing.x = 8.0;
                                 let label = if running {
                                     "Redémarrer"
                                 } else {
@@ -1340,13 +1383,13 @@ impl StApp {
                                 // The launcher message stays next to the button.
                                 if let Some((text, ok)) = &message {
                                     let color = if *ok {
-                                        theme::SECONDARY
+                                        theme::state_text(theme::SECONDARY, dark)
                                     } else {
-                                        theme::ERROR
+                                        theme::state_text(theme::ERROR, dark)
                                     };
                                     ui.add(
                                         egui::Label::new(
-                                            RichText::new(text).size(12.5).color(color),
+                                            RichText::new(text).size(12.0).color(color),
                                         )
                                         .wrap(),
                                     );
@@ -1379,7 +1422,7 @@ impl StApp {
         let accent = theme::accent_color(&self.settings_draft.accent, ui.visuals().dark_mode);
         let settings = &mut self.settings_draft;
         theme::card(ui, |ui| {
-            let gap = 28.0;
+            let gap = 20.0;
             let col = ((ui.available_width() - gap) / 2.0).max(180.0);
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
@@ -1414,24 +1457,24 @@ impl StApp {
         let accent = theme::accent_color(&self.settings_draft.accent, dark);
         let settings = &mut self.settings_draft;
         theme::card(ui, |ui| {
-            let gap = 28.0;
+            setting_row_with_width(
+                ui,
+                "setting_theme",
+                "Thème",
+                "Clair, sombre, ou comme le système.",
+                286.0,
+                |ui| {
+                    let _ = theme_selector(ui, &mut settings.theme, accent);
+                },
+            );
+            setting_divider(ui);
+            let gap = 20.0;
             let col = ((ui.available_width() - gap) / 2.0).max(180.0);
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
                 ui.vertical(|ui| {
                     ui.set_width(col);
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    setting_row_control(
-                        ui,
-                        "setting_theme",
-                        "Thème",
-                        "Clair, sombre, ou comme le système.",
-                        |ui| {
-                            ui.set_width(220.0);
-                            let _ = theme_selector(ui, &mut settings.theme, accent);
-                        },
-                    );
-                    setting_divider(ui);
                     setting_row_control(
                         ui,
                         "setting_accent_current",
@@ -1466,12 +1509,11 @@ impl StApp {
                         "Utilisée pour les boutons, les interrupteurs et l'élément actif.",
                         |ui| {
                             ui.horizontal_wrapped(|ui| {
-                                ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+                                ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
                                 for hex in theme::ACCENT_CHOICES {
                                     let color = theme::parse_hex(hex).unwrap_or(theme::ACCENT);
-                                    let selected =
-                                        settings.accent.trim().eq_ignore_ascii_case(hex);
-                                    if accent_swatch(ui, color, selected).clicked() {
+                                    let selected = settings.accent.trim().eq_ignore_ascii_case(hex);
+                                    if accent_swatch(ui, color, selected, accent).clicked() {
                                         settings.accent = hex.to_string();
                                     }
                                 }
@@ -1487,7 +1529,7 @@ impl StApp {
         let accent = theme::accent_color(&self.settings_draft.accent, ui.visuals().dark_mode);
         let notifications = &mut self.settings_draft.notifications;
         theme::card(ui, |ui| {
-            let gap = 28.0;
+            let gap = 20.0;
             let col = ((ui.available_width() - gap) / 2.0).max(180.0);
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
@@ -1525,8 +1567,8 @@ impl StApp {
                 icons::brand(ui, 56.0, accent);
                 ui.add_space(8.0);
                 ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 3.0;
-                    ui.label(RichText::new("Syncthing Tray").size(22.0).strong());
+                    ui.spacing_mut().item_spacing.y = 4.0;
+                    ui.label(RichText::new("Syncthing Tray").size(20.0).strong());
                     ui.label(
                         RichText::new(format!("Version {version} · Licence GPL-2.0-or-later"))
                             .size(13.0)
@@ -1559,12 +1601,12 @@ impl StApp {
         ui.add_space(SECTION_GAP);
         theme::card(ui, |ui| {
             card_title(ui, "À propos du projet");
-            ui.add_space(6.0);
+            ui.add_space(8.0);
             ui.label(
                 RichText::new(
                     "Syncthing Tray (Rust) est une réécriture en Rust de Syncthing Tray, créé par Martchus. Le projet d'origine et ses contributeurs gardent tous les crédits de l'idée et de l'application d'origine.",
                 )
-                .size(13.5)
+                .size(13.0)
                 .color(muted),
             );
             ui.add_space(8.0);
@@ -1572,7 +1614,7 @@ impl StApp {
                 RichText::new(
                     "L'application se connecte à Syncthing par son API REST et reprend les codes visuels du design « Course Sync ». Elle n'est pas affiliée au projet Syncthing.",
                 )
-                .size(13.5)
+                .size(13.0)
                 .color(muted),
             );
             ui.add_space(12.0);
@@ -1586,14 +1628,14 @@ impl StApp {
                 icons::icon_tile(
                     ui,
                     Icon::Heart,
-                    theme::accent_text(theme::SECONDARY, dark),
+                    theme::state_text(theme::SECONDARY, dark),
                     theme::SECONDARY.gamma_multiply(if dark { 0.24 } else { 0.13 }),
-                    38.0,
+                    36.0,
                 );
                 ui.add_space(4.0);
                 ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 3.0;
-                    ui.label(RichText::new("Logiciel libre").size(15.0).strong());
+                    ui.spacing_mut().item_spacing.y = 4.0;
+                    ui.label(RichText::new("Logiciel libre").size(14.0).strong());
                     ui.label(
                         RichText::new(
                             "Le code source est publié sous licence GPL-2.0-or-later. Tu peux le lire, le modifier et le partager dans les mêmes conditions.",
@@ -1613,8 +1655,6 @@ impl StApp {
 
 // --- shared widgets ------------------------------------------------------
 
-/// Vertical gap between two cards of a wizard page.
-const CARD_GAP: f32 = 12.0;
 /// Vertical gap between two settings sections.
 const SECTION_GAP: f32 = 20.0;
 /// Width of the label column of the modal forms.
@@ -1627,13 +1667,13 @@ const ORIGINAL_PROJECT_URL: &str = "https://github.com/Martchus/syncthingtray";
 const GPL_URL: &str = "https://www.gnu.org/licenses/old-licenses/gpl-2.0.html";
 
 fn card_title(ui: &mut egui::Ui, text: &str) {
-    ui.label(RichText::new(text).size(17.0).strong());
+    ui.label(RichText::new(text).size(16.0).strong());
 }
 
 /// Small section caption above a settings card, like "Sync" in the reference
 /// settings screen.
 fn setting_caption(ui: &mut egui::Ui, text: &str) {
-    ui.label(RichText::new(text).size(13.5).strong());
+    ui.label(RichText::new(text).size(13.0).strong());
     ui.add_space(8.0);
 }
 
@@ -1654,29 +1694,57 @@ fn setting_row<R>(
     description: &str,
     add_control: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
+    let total = ui.available_width();
+    let control_width = (total * 0.44).clamp(170.0, 330.0);
+    setting_row_with_width(ui, id, title, description, control_width, add_control)
+}
+
+/// [`setting_row`] with an explicit control width (theme selector). The row
+/// stacks label and control when the column cannot hold both side by side.
+fn setting_row_with_width<R>(
+    ui: &mut egui::Ui,
+    id: impl std::hash::Hash + std::fmt::Debug,
+    title: &str,
+    description: &str,
+    control_width: f32,
+    add_control: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
     let muted = theme::muted_text(ui);
     let total = ui.available_width();
-    let control_width = (total * 0.45).clamp(150.0, 330.0);
-    let label_width = (total - control_width - 14.0).max(110.0);
     let mut result = None;
-    egui::Grid::new(id)
-        .num_columns(2)
-        .spacing([14.0, 4.0])
-        .show(ui, |ui| {
-            ui.vertical(|ui| {
-                ui.set_width(label_width);
-                ui.spacing_mut().item_spacing.y = 3.0;
-                ui.label(RichText::new(title).size(14.0).strong());
-                if !description.is_empty() {
-                    ui.label(RichText::new(description).size(12.0).color(muted));
-                }
-            });
-            ui.vertical(|ui| {
-                ui.set_width(control_width);
-                result = Some(add_control(ui));
-            });
-            ui.end_row();
+    let stacked = total < 310.0 || control_width + 140.0 > total + 0.5;
+    if stacked {
+        ui.vertical(|ui| {
+            ui.set_width(total);
+            ui.spacing_mut().item_spacing.y = 4.0;
+            ui.label(RichText::new(title).size(14.0).strong());
+            if !description.is_empty() {
+                ui.label(RichText::new(description).size(12.0).color(muted));
+            }
+            ui.add_space(8.0);
+            result = Some(add_control(ui));
         });
+    } else {
+        let label_width = (total - control_width - 20.0).max(120.0);
+        egui::Grid::new(id)
+            .num_columns(2)
+            .spacing([20.0, 4.0])
+            .show(ui, |ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(label_width);
+                    ui.spacing_mut().item_spacing.y = 4.0;
+                    ui.label(RichText::new(title).size(14.0).strong());
+                    if !description.is_empty() {
+                        ui.label(RichText::new(description).size(12.0).color(muted));
+                    }
+                });
+                ui.vertical(|ui| {
+                    ui.set_width(control_width);
+                    result = Some(add_control(ui));
+                });
+                ui.end_row();
+            });
+    }
     result.expect("setting row draw")
 }
 
@@ -1752,15 +1820,15 @@ fn square_icon_button(
     done: bool,
 ) -> egui::Response {
     let dark = ui.visuals().dark_mode;
-    let size = egui::vec2(30.0, 30.0);
+    let size = egui::vec2(32.0, 32.0);
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
         let radius = egui::CornerRadius::same(theme::BUTTON_RADIUS);
         let (fill, color, shown) = if done {
             (
-                theme::SECONDARY.gamma_multiply(if dark { 0.30 } else { 0.16 }),
-                theme::accent_text(theme::SECONDARY, dark),
+                theme::SECONDARY.gamma_multiply(if dark { 0.24 } else { 0.13 }),
+                theme::state_text(theme::SECONDARY, dark),
                 Icon::Check,
             )
         } else {
@@ -1776,7 +1844,10 @@ fn square_icon_button(
             )
         };
         painter.rect_filled(rect, radius, fill);
-        icons::paint(painter, rect.shrink(6.0), shown, color);
+        icons::paint(painter, rect.shrink(7.0), shown, color);
+        if response.has_focus() {
+            theme::focus_ring(ui, rect, theme::BUTTON_RADIUS, accent);
+        }
     }
     response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -1797,19 +1868,19 @@ fn feedback_button(
     }
     let dark = ui.visuals().dark_mode;
     let green = theme::SECONDARY;
-    let fill = green.gamma_multiply(if dark { 0.30 } else { 0.16 });
-    let fg = theme::accent_text(green, dark);
+    let fill = green.gamma_multiply(if dark { 0.24 } else { 0.13 });
+    let fg = theme::state_text(green, dark);
     let font = egui::FontId::proportional(14.0);
     let galley = ui
         .painter()
         .layout_no_wrap(label.to_owned(), font.clone(), fg);
-    let size = egui::vec2(galley.size().x + 46.0, 34.0);
+    let size = egui::vec2(galley.size().x + 44.0, 34.0);
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::hover());
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
         painter.rect_filled(rect, egui::CornerRadius::same(theme::BUTTON_RADIUS), fill);
         let icon_rect = egui::Rect::from_center_size(
-            egui::pos2(rect.left() + 18.0, rect.center().y),
+            egui::pos2(rect.left() + 20.0, rect.center().y),
             egui::vec2(16.0, 16.0),
         );
         icons::paint(painter, icon_rect, Icon::Check, fg);
@@ -1831,24 +1902,12 @@ fn settings_tab_button(
     selected: bool,
     accent: Color32,
 ) -> egui::Response {
-    let dark = ui.visuals().dark_mode;
     let kind = if selected {
         theme::PillKind::Tonal
     } else {
         theme::PillKind::Soft
     };
-    let response = theme::pill_button(ui, label, kind, accent, true);
-    if selected && ui.is_rect_visible(response.rect) {
-        // Thin accent line under the selected tab.
-        ui.painter().line_segment(
-            [
-                egui::pos2(response.rect.left() + 12.0, response.rect.bottom() + 1.0),
-                egui::pos2(response.rect.right() - 12.0, response.rect.bottom() + 1.0),
-            ],
-            egui::Stroke::new(2.0, theme::accent_text(accent, dark)),
-        );
-    }
-    response
+    theme::pill_button(ui, label, kind, accent, true)
 }
 
 /// One of the seven notification rows, addressed by index so the section can
@@ -1943,14 +2002,14 @@ fn theme_selector(ui: &mut egui::Ui, mode: &mut ThemeMode, accent: Color32) -> b
                         };
                         let galley = painter.layout_no_wrap(
                             label.to_owned(),
-                            egui::FontId::proportional(12.5),
+                            egui::FontId::proportional(12.0),
                             fg,
                         );
-                        let total = 15.0 + 5.0 + galley.size().x;
+                        let total = 16.0 + 4.0 + galley.size().x;
                         let left = rect.center().x - total / 2.0;
                         let icon_rect = egui::Rect::from_center_size(
-                            egui::pos2(left + 7.5, rect.center().y),
-                            egui::vec2(15.0, 15.0),
+                            egui::pos2(left + 8.0, rect.center().y),
+                            egui::vec2(16.0, 16.0),
                         );
                         icons::paint(painter, icon_rect, icon, fg);
                         painter.galley(
@@ -1958,6 +2017,9 @@ fn theme_selector(ui: &mut egui::Ui, mode: &mut ThemeMode, accent: Color32) -> b
                             galley,
                             fg,
                         );
+                    }
+                    if response.has_focus() {
+                        theme::focus_ring(ui, rect, 9, accent);
                     }
                     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
                     if response.clicked() && *mode != value {
@@ -2007,7 +2069,6 @@ fn nav_button(
     accent: Color32,
 ) -> egui::Response {
     let dark = ui.visuals().dark_mode;
-    let text_color = ui.visuals().text_color();
     let muted = theme::muted_text(ui);
     let (rect, response) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), 38.0), egui::Sense::click());
@@ -2032,9 +2093,9 @@ fn nav_button(
         );
         icons::paint(painter, icon_rect, icon, icon_color);
         let label_color = if selected {
-            text_color
+            theme::accent_text(accent, dark)
         } else {
-            theme::mix(text_color, muted, 0.35)
+            muted
         };
         painter.text(
             egui::pos2(rect.left() + 42.0, rect.center().y),
@@ -2043,6 +2104,9 @@ fn nav_button(
             egui::FontId::proportional(14.0),
             label_color,
         );
+        if response.has_focus() {
+            theme::focus_ring(ui, rect, theme::NAV_RADIUS, accent);
+        }
     }
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
@@ -2060,7 +2124,7 @@ fn sidebar_action(ui: &mut egui::Ui, icon: Icon, label: &str, accent: Color32) -
         let painter = ui.painter();
         let radius = egui::CornerRadius::same(14);
         // Soft shadow: two translucent rounded rectangles below the button.
-        let shadow = egui::Color32::from_black_alpha(if dark { 70 } else { 16 });
+        let shadow = egui::Color32::from_black_alpha(if dark { 130 } else { 16 });
         painter.rect_filled(rect.translate(egui::vec2(0.0, 4.0)), radius, shadow);
         painter.rect_filled(rect.translate(egui::vec2(0.0, 2.0)), radius, shadow);
         let fill = if response.hovered() {
@@ -2094,6 +2158,9 @@ fn sidebar_action(ui: &mut egui::Ui, icon: Icon, label: &str, accent: Color32) -
             egui::FontId::proportional(14.0),
             text_color,
         );
+        if response.has_focus() {
+            theme::focus_ring(ui, rect, 14, accent);
+        }
     }
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
@@ -2151,11 +2218,16 @@ fn secret_field(ui: &mut egui::Ui, label: &str, value: &mut String, show: &mut b
 fn swatch(ui: &mut egui::Ui, color: Color32) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::hover());
     ui.painter()
-        .rect_filled(rect, egui::CornerRadius::same(6), color);
+        .rect_filled(rect, egui::CornerRadius::same(8), color);
 }
 
 /// Clickable accent color circle. `selected` draws a ring around it.
-fn accent_swatch(ui: &mut egui::Ui, color: Color32, selected: bool) -> egui::Response {
+fn accent_swatch(
+    ui: &mut egui::Ui,
+    color: Color32,
+    selected: bool,
+    accent: Color32,
+) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::click());
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
@@ -2177,6 +2249,9 @@ fn accent_swatch(ui: &mut egui::Ui, color: Color32, selected: bool) -> egui::Res
                 egui::Stroke::new(2.0, ui.visuals().weak_text_color()),
                 egui::StrokeKind::Outside,
             );
+        }
+        if response.has_focus() {
+            painter.circle_stroke(rect.center(), 15.0, egui::Stroke::new(2.0, accent));
         }
     }
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -2205,9 +2280,9 @@ fn summary_row(ui: &mut egui::Ui, label: &str, value: &str) {
                 ui.label(RichText::new(label).size(14.0).weak());
             },
         );
-        ui.label(RichText::new(value).size(15.0).strong());
+        ui.label(RichText::new(value).size(14.0).strong());
     });
-    ui.add_space(6.0);
+    ui.add_space(8.0);
 }
 
 fn test_ui(ui: &mut egui::Ui, test: &TestState) {
@@ -2222,7 +2297,8 @@ fn test_ui(ui: &mut egui::Ui, test: &TestState) {
         // The green check on the button already says the test passed.
         TestState::Ok => {}
         TestState::Failed(message) => {
-            ui.label(RichText::new(message).color(theme::ERROR));
+            let dark = ui.visuals().dark_mode;
+            ui.label(RichText::new(message).color(theme::state_text(theme::ERROR, dark)));
         }
     }
 }
@@ -2261,13 +2337,13 @@ fn launcher_cards_ui(ui: &mut egui::Ui, settings: &mut AppSettings) -> (bool, bo
             hint(ui, "Ajoutés à « serve --no-browser ».");
             form_text(ui, "Dossier de données", &mut connection.syncthing_home);
             hint(ui, "Variable STHOMEDIR. Vide = valeur par défaut.");
-            ui.add_space(6.0);
+            ui.add_space(8.0);
             if ui.button("Démarrer Syncthing maintenant").clicked() {
                 start = true;
             }
         }
     });
-    ui.add_space(CARD_GAP);
+    ui.add_space(theme::CARD_GAP);
     theme::card(ui, |ui| {
         card_title(ui, "Démarrage");
         ui.add_space(8.0);
@@ -2281,13 +2357,10 @@ fn launcher_cards_ui(ui: &mut egui::Ui, settings: &mut AppSettings) -> (bool, bo
 }
 
 pub(crate) fn hint(ui: &mut egui::Ui, text: &str) {
-    ui.label(RichText::new(text).size(12.5).weak());
+    ui.label(RichText::new(text).size(12.0).weak());
 }
 
-fn find_binary_into(
-    settings: &mut AppSettings,
-    notice: &mut Option<(String, bool, Instant)>,
-) {
+fn find_binary_into(settings: &mut AppSettings, notice: &mut Option<(String, bool, Instant)>) {
     match launcher::find_binary() {
         Some(binary) => {
             settings.connection.syncthing_binary = binary.display().to_string();
@@ -2341,11 +2414,7 @@ fn start_syncthing(
     match launch_action(connection) {
         Ok(action) => {
             actions.push(action);
-            *notice = Some((
-                "Démarrage de Syncthing…".to_string(),
-                true,
-                Instant::now(),
-            ));
+            *notice = Some(("Démarrage de Syncthing…".to_string(), true, Instant::now()));
         }
         Err(message) => {
             *notice = Some((message, false, Instant::now()));
@@ -2811,7 +2880,8 @@ mod tests {
         app.page = Page::Devices;
         app.management.new_device();
         check(&mut app, "device_editor");
-        app.management.edit_device(&snapshot.devs[1], &snapshot.dirs, false);
+        app.management
+            .edit_device(&snapshot.devs[1], &snapshot.dirs, false);
         check(&mut app, "device_editor");
         app.management.editor_done();
 
@@ -2954,7 +3024,9 @@ mod tests {
             .is_some_and(|(text, ok)| !ok && text.contains("redémarrer")));
         app.settings.connection.stop_syncthing_on_exit = true;
         assert!(app.stop_syncthing_on_exit());
-        app.handle(Message::BinaryPicked(Some("C:\\Syncthing\\syncthing.exe".to_string())));
+        app.handle(Message::BinaryPicked(Some(
+            "C:\\Syncthing\\syncthing.exe".to_string(),
+        )));
         assert_eq!(
             app.settings_draft.connection.syncthing_binary,
             "C:\\Syncthing\\syncthing.exe"

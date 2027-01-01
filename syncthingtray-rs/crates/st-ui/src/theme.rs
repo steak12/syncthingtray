@@ -19,6 +19,14 @@ pub const LIGHT_BORDER: Color32 = Color32::from_rgb(0xdc, 0xe2, 0xeb);
 pub const DARK_BACKGROUND: Color32 = Color32::from_rgb(0x17, 0x1b, 0x22);
 pub const DARK_SURFACE: Color32 = Color32::from_rgb(0x20, 0x26, 0x30);
 pub const DARK_BORDER: Color32 = Color32::from_rgb(0x39, 0x43, 0x52);
+/// Muted description color in the light theme.
+pub const LIGHT_MUTED: Color32 = Color32::from_rgb(0x5d, 0x69, 0x7b);
+/// Muted description color in the dark theme.
+pub const DARK_MUTED: Color32 = Color32::from_rgb(0xa1, 0xad, 0xbd);
+/// Vertical gap between two cards of a page.
+pub const CARD_GAP: f32 = 12.0;
+/// Maximum width of the scrollable page content, centered on wide windows.
+pub const CONTENT_MAX_WIDTH: f32 = 1200.0;
 /// Default accent of the light theme: the blue of the reference design.
 pub const ACCENT: Color32 = Color32::from_rgb(0x28, 0x64, 0xc5);
 /// Default accent of the dark theme.
@@ -99,6 +107,42 @@ pub fn accent_text(accent: Color32, dark: bool) -> Color32 {
     }
 }
 
+/// Readable text color for the state colors (`SECONDARY`, `ERROR`,
+/// `WARNING`): the vivid color stays for icons, fills and bars; the text
+/// version is darkened in light mode and lightened in dark mode to keep at
+/// least 4.5:1 on the surfaces and tinted badges.
+pub fn state_text(color: Color32, dark: bool) -> Color32 {
+    if dark {
+        mix(color, Color32::WHITE, 0.35)
+    } else {
+        mix(color, Color32::BLACK, 0.35)
+    }
+}
+
+/// Text color of a badge or tag: state colors use [`state_text`], accents
+/// keep [`accent_text`].
+pub fn tag_text(color: Color32, dark: bool) -> Color32 {
+    if color == SECONDARY || color == ERROR || color == WARNING || color == Color32::GRAY {
+        state_text(color, dark)
+    } else {
+        accent_text(color, dark)
+    }
+}
+
+/// Paints the keyboard focus ring of a painted control: a 2 px accent outline
+/// just outside `rect`, drawn at once without animation. Nothing is drawn
+/// when the widget does not have focus.
+pub fn focus_ring(ui: &egui::Ui, rect: egui::Rect, radius: u8, accent: Color32) {
+    if ui.is_rect_visible(rect) {
+        ui.painter().rect_stroke(
+            rect.expand(2.0),
+            egui::CornerRadius::same(radius.saturating_add(2)),
+            egui::Stroke::new(2.0, accent),
+            egui::StrokeKind::Inside,
+        );
+    }
+}
+
 /// Color of the secondary / soft buttons in the current theme.
 pub fn soft_fill(ui: &egui::Ui) -> Color32 {
     ui.visuals().widgets.inactive.weak_bg_fill
@@ -141,7 +185,7 @@ pub fn apply(ctx: &egui::Context, mode: ThemeMode, accent_setting: &str) -> bool
                 DARK_SURFACE,
                 DARK_BORDER,
                 Color32::from_rgb(0xed, 0xf1, 0xf7),
-                Color32::from_rgb(0xa1, 0xad, 0xbd),
+                DARK_MUTED,
                 Color32::from_rgb(0x2a, 0x33, 0x40),
                 Color32::from_rgb(0x14, 0x19, 0x21),
                 Color32::from_rgb(0x26, 0x2e, 0x3b),
@@ -154,7 +198,7 @@ pub fn apply(ctx: &egui::Context, mode: ThemeMode, accent_setting: &str) -> bool
                 LIGHT_SURFACE,
                 LIGHT_BORDER,
                 Color32::from_rgb(0x20, 0x2b, 0x3c),
-                Color32::from_rgb(0x66, 0x73, 0x86),
+                LIGHT_MUTED,
                 Color32::from_rgb(0xed, 0xf2, 0xf8),
                 Color32::from_rgb(0xff, 0xff, 0xff),
                 Color32::from_rgb(0xf3, 0xf5, 0xf8),
@@ -230,8 +274,8 @@ pub fn apply(ctx: &egui::Context, mode: ThemeMode, accent_setting: &str) -> bool
         visuals.widgets.open.corner_radius = radius;
         visuals.widgets.open.expansion = 0.0;
 
-        style.spacing.item_spacing = egui::vec2(10.0, 10.0);
-        style.spacing.button_padding = egui::vec2(14.0, 8.0);
+        style.spacing.item_spacing = egui::vec2(8.0, 8.0);
+        style.spacing.button_padding = egui::vec2(12.0, 8.0);
         style.spacing.interact_size.y = 32.0;
         // Text can be selected with the mouse and copied with Ctrl+C.
         style.interaction.selectable_labels = true;
@@ -240,15 +284,15 @@ pub fn apply(ctx: &egui::Context, mode: ThemeMode, accent_setting: &str) -> bool
         let font = |size: f32| egui::FontId::new(size, proportional.clone());
         style
             .text_styles
-            .insert(egui::TextStyle::Heading, font(26.0));
-        style.text_styles.insert(egui::TextStyle::Body, font(14.5));
+            .insert(egui::TextStyle::Heading, font(28.0));
+        style.text_styles.insert(egui::TextStyle::Body, font(14.0));
         style
             .text_styles
             .insert(egui::TextStyle::Button, font(14.0));
         style.text_styles.insert(egui::TextStyle::Small, font(12.0));
         style.text_styles.insert(
             egui::TextStyle::Monospace,
-            egui::FontId::new(12.5, egui::FontFamily::Monospace),
+            egui::FontId::new(12.0, egui::FontFamily::Monospace),
         );
     });
     dark
@@ -383,11 +427,7 @@ pub fn pill_button_sized(
         PillKind::Danger => (
             ERROR.gamma_multiply(if dark { 0.24 } else { 0.11 }),
             ERROR.gamma_multiply(if dark { 0.34 } else { 0.19 }),
-            if dark {
-                mix(ERROR, Color32::WHITE, 0.30)
-            } else {
-                ERROR
-            },
+            state_text(ERROR, dark),
         ),
     };
 
@@ -396,7 +436,7 @@ pub fn pill_button_sized(
     let galley = ui
         .painter()
         .layout_no_wrap(label.to_owned(), font, text_color_final);
-    let size = egui::vec2((galley.size().x + 28.0).max(min_width), 34.0);
+    let size = egui::vec2((galley.size().x + 24.0).max(min_width), 34.0);
     let sense = if enabled {
         egui::Sense::click()
     } else {
@@ -430,6 +470,9 @@ pub fn pill_button_sized(
             rect.center().y - galley.size().y / 2.0,
         );
         painter.galley(text_pos, galley, text_color_final);
+    }
+    if enabled && response.has_focus() {
+        focus_ring(ui, rect, BUTTON_RADIUS, accent);
     }
     if enabled {
         response.on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -542,6 +585,9 @@ pub fn toggle(
             },
         );
     }
+    if enabled && response.has_focus() {
+        focus_ring(ui, rect, 12, accent);
+    }
     if enabled {
         response.on_hover_cursor(egui::CursorIcon::PointingHand)
     } else {
@@ -608,5 +654,123 @@ mod tests {
             on_accent(Color32::from_rgb(0xea, 0xb3, 0x08)),
             Color32::from_rgb(0x10, 0x18, 0x28)
         );
+    }
+
+    fn relative_luminance(color: Color32) -> f32 {
+        let channel = |value: u8| {
+            let v = value as f32 / 255.0;
+            if v <= 0.03928 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        let [r, g, b, _] = color.to_array();
+        0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b)
+    }
+
+    fn contrast(a: Color32, b: Color32) -> f32 {
+        let (la, lb) = (relative_luminance(a), relative_luminance(b));
+        let (hi, lo) = if la > lb { (la, lb) } else { (lb, la) };
+        (hi + 0.05) / (lo + 0.05)
+    }
+
+    /// Blends a color at `factor` opacity over `background`, like a frame
+    /// filled with `color.gamma_multiply(factor)`.
+    fn tint(color: Color32, background: Color32, factor: f32) -> Color32 {
+        let [cr, cg, cb, _] = color.to_array();
+        let [br, bg, bb, _] = background.to_array();
+        let channel = |c: u8, b: u8| (c as f32 * factor + b as f32 * (1.0 - factor)).round() as u8;
+        Color32::from_rgb(channel(cr, br), channel(cg, bg), channel(cb, bb))
+    }
+
+    #[test]
+    fn muted_and_state_texts_keep_readable_contrast() {
+        let white = Color32::from_rgb(0xff, 0xff, 0xff);
+        let page = Color32::from_rgb(0xf3, 0xf5, 0xf8);
+        let soft = Color32::from_rgb(0xed, 0xf2, 0xf8);
+        let dark_surface = Color32::from_rgb(0x20, 0x26, 0x30);
+        let dark_soft = Color32::from_rgb(0x2a, 0x33, 0x40);
+        for bg in [white, page, soft] {
+            let ratio = contrast(LIGHT_MUTED, bg);
+            assert!(ratio >= 4.5, "muted {LIGHT_MUTED:?} on {bg:?}: {ratio}");
+        }
+        for bg in [dark_surface, dark_soft] {
+            let ratio = contrast(DARK_MUTED, bg);
+            assert!(ratio >= 4.5, "muted {DARK_MUTED:?} on {bg:?}: {ratio}");
+        }
+        for color in [SECONDARY, ERROR, WARNING, Color32::GRAY] {
+            let light = state_text(color, false);
+            assert_eq!(tag_text(color, false), light);
+            for bg in [white, page, soft] {
+                let ratio = contrast(light, bg);
+                assert!(ratio >= 4.5, "state {light:?} on {bg:?}: {ratio}");
+            }
+            let ratio = contrast(light, tint(color, white, 0.13));
+            assert!(ratio >= 4.5, "state {light:?} on light badge: {ratio}");
+            let dark = state_text(color, true);
+            assert_eq!(tag_text(color, true), dark);
+            for bg in [dark_surface, dark_soft] {
+                let ratio = contrast(dark, bg);
+                assert!(ratio >= 4.5, "state {dark:?} on {bg:?}: {ratio}");
+            }
+            let ratio = contrast(dark, tint(color, dark_surface, 0.24));
+            assert!(ratio >= 4.5, "state {dark:?} on dark badge: {ratio}");
+        }
+        // Accent badges keep the accent text rule.
+        assert_eq!(tag_text(ACCENT, false), accent_text(ACCENT, false));
+        assert_eq!(tag_text(ACCENT, true), accent_text(ACCENT, true));
+    }
+
+    #[test]
+    fn painted_controls_take_focus_and_activate_with_keyboard() {
+        let ctx = egui::Context::default();
+        let mut focused = false;
+        let mut clicked = false;
+        let mut ring_drawn = false;
+        for step in 0..3 {
+            let events = match step {
+                1 => vec![key_event(egui::Key::Tab)],
+                2 => vec![key_event(egui::Key::Enter)],
+                _ => Vec::new(),
+            };
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(400.0, 200.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                let response = pill_button(ui, "Tester", PillKind::Soft, ACCENT, true);
+                if response.has_focus() {
+                    focused = true;
+                }
+                if response.clicked() {
+                    clicked = true;
+                }
+            });
+            output.textures_delta.clear();
+            if output.shapes.iter().any(|clipped| {
+                matches!(&clipped.shape, egui::epaint::Shape::Rect(rect)
+                    if rect.stroke.width == 2.0 && rect.stroke.color == ACCENT)
+            }) {
+                ring_drawn = true;
+            }
+        }
+        assert!(focused, "the painted pill did not take keyboard focus");
+        assert!(clicked, "Enter did not activate the focused pill");
+        assert!(ring_drawn, "the focus ring was not painted");
+    }
+
+    fn key_event(key: egui::Key) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::default(),
+        }
     }
 }
