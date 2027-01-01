@@ -37,6 +37,13 @@ pub enum Action {
     OpenFolder(String),
     /// Open the Syncthing web interface in the browser.
     OpenWebGui(String),
+    /// Open the Syncthing web interface with the user name and password of
+    /// the settings. The shell logs the browser in through a local proxy.
+    OpenWebGuiAuth {
+        url: String,
+        username: String,
+        password: String,
+    },
     /// Ask the shell to retry: start the built-in Syncthing if needed, then
     /// reconnect. Replaced by [`Action::RetryConnection`] before it leaves
     /// [`StApp::ui`].
@@ -44,8 +51,9 @@ pub enum Action {
     /// Start the built-in Syncthing (when enabled and not running), then
     /// restart the background session.
     RetryConnection(ConnectionSettings),
-    /// Stop the built-in Syncthing started by the application.
-    StopSyncthing,
+    /// Stop Syncthing: the built-in child process and any instance that
+    /// answers on this connection.
+    StopSyncthing(ConnectionSettings),
     /// Open a file dialog to pick the Syncthing binary.
     PickBinary,
 }
@@ -93,7 +101,9 @@ enum WizardStep {
 enum TestState {
     Idle,
     Running,
-    Ok(String),
+    /// Connection test succeeded. The button shows the green check; no text
+    /// stays in the page.
+    Ok,
     Failed(String),
 }
 
@@ -237,9 +247,9 @@ impl StApp {
         match message {
             Message::ConnectionTested(result) => {
                 self.test = match result {
-                    Ok(info) => {
+                    Ok(_info) => {
                         self.done = Some((DoneAction::Test, Instant::now()));
-                        TestState::Ok(success_message(&info))
+                        TestState::Ok
                     }
                     Err(message) => TestState::Failed(message),
                 };
@@ -404,7 +414,7 @@ impl StApp {
             .into_iter()
             .map(|action| match action {
                 Action::Retry => Action::RetryConnection(self.settings.connection.clone()),
-                Action::OpenWebGui(url) => Action::OpenWebGui(self.web_gui_url(&url)),
+                Action::OpenWebGui(url) => self.web_gui_action(url),
                 other => other,
             })
             .collect()
@@ -415,28 +425,19 @@ impl StApp {
         matches!(self.done, Some((done, at)) if done == kind && at.elapsed() < DONE_SHOW)
     }
 
-    /// URL of the Syncthing web interface, with the user name and password
-    /// inside when authentication is enabled, so the browser logs in by itself.
-    fn web_gui_url(&self, url: &str) -> String {
+    /// Action that opens the Syncthing web interface. With authentication
+    /// enabled, the user name and password go with the action so the shell
+    /// can log the browser in. Browsers no longer accept `user:pass@host`.
+    fn web_gui_action(&self, url: String) -> Action {
         let connection = &self.settings.connection;
-        if !connection.auth_enabled || connection.username.trim().is_empty() {
-            return url.to_string();
-        }
-        let Some((scheme, rest)) = url.split_once("://") else {
-            return url.to_string();
-        };
-        let host = rest.split('/').next().unwrap_or("");
-        if host.contains('@') {
-            return url.to_string();
-        }
-        let user = percent_encode(connection.username.trim());
-        if connection.password.is_empty() {
-            format!("{scheme}://{user}@{rest}")
+        if connection.auth_enabled && !connection.username.trim().is_empty() {
+            Action::OpenWebGuiAuth {
+                url,
+                username: connection.username.trim().to_string(),
+                password: connection.password.clone(),
+            }
         } else {
-            format!(
-                "{scheme}://{user}:{}@{rest}",
-                percent_encode(&connection.password)
-            )
+            Action::OpenWebGui(url)
         }
     }
 
@@ -890,7 +891,7 @@ impl StApp {
             if ui.button("Retour").clicked() {
                 self.wizard_step = WizardStep::Welcome;
             }
-            let can_continue = matches!(self.test, TestState::Ok(_));
+            let can_continue = matches!(self.test, TestState::Ok);
             if ui
                 .add_enabled(
                     can_continue,
@@ -1037,7 +1038,7 @@ impl StApp {
                 }
                 if stop {
                     self.launcher_message = None;
-                    actions.push(Action::StopSyncthing);
+                    actions.push(Action::StopSyncthing(self.settings.connection.clone()));
                 }
             }
             SettingsTab::Startup => {
@@ -1809,19 +1810,6 @@ fn notification_setting_row(
     });
 }
 
-/// Escapes a user name or password for the user info part of an URL.
-fn percent_encode(text: &str) -> String {
-    let mut out = String::new();
-    for byte in text.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
-            out.push(byte as char);
-        } else {
-            out.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    out
-}
-
 fn theme_label(mode: ThemeMode) -> &'static str {
     match mode {
         ThemeMode::System => "Système",
@@ -2079,9 +2067,8 @@ fn test_ui(ui: &mut egui::Ui, test: &TestState) {
                 ui.label("Test de la connexion…");
             });
         }
-        TestState::Ok(message) => {
-            ui.label(RichText::new(message).color(theme::SECONDARY));
-        }
+        // The green check on the button already says the test passed.
+        TestState::Ok => {}
         TestState::Failed(message) => {
             ui.label(RichText::new(message).color(theme::ERROR));
         }
@@ -2222,26 +2209,6 @@ fn short_version(version: &str) -> String {
         .join(" ")
 }
 
-fn success_message(info: &ConnectionInfo) -> String {
-    let version: String = info
-        .version
-        .split_whitespace()
-        .take(2)
-        .collect::<Vec<_>>()
-        .join(" ");
-    let version = if version.is_empty() {
-        "Syncthing".to_string()
-    } else {
-        version
-    };
-    let id: String = info.my_id.chars().take(7).collect();
-    if id.is_empty() {
-        format!("Connexion réussie : {version}.")
-    } else {
-        format!("Connexion réussie : {version} — appareil {id}…")
-    }
-}
-
 /// Applies or removes the autostart entry for this executable.
 pub fn apply_autostart(exe: &Path, enabled: bool) -> st_core::Result<()> {
     if enabled {
@@ -2337,10 +2304,7 @@ mod tests {
             my_id: "AAAA-BBBB-CCCC-DDDD".to_string(),
             version: "syncthing v2.0.3 \"Gold Grasshopper\" (go1.23)".to_string(),
         })));
-        assert_eq!(
-            app.test,
-            TestState::Ok("Connexion réussie : syncthing v2.0.3 — appareil AAAA-BB…".to_string())
-        );
+        assert_eq!(app.test, TestState::Ok);
 
         app.handle(Message::ConnectionTested(Err(
             "Clé API refusée.".to_string()
@@ -2818,26 +2782,34 @@ mod tests {
     }
 
     #[test]
-    fn web_gui_url_carries_the_credentials() {
+    fn open_web_gui_passes_the_credentials_when_auth_is_enabled() {
         let dir = temp_dir("webgui");
         let mut app = StApp::new(dir.join("settings.toml"), dir.join("st-desktop"));
         app.settings.connection.url = "http://localhost:8384".to_string();
-        assert_eq!(
-            app.web_gui_url("http://localhost:8384"),
-            "http://localhost:8384"
-        );
+        match app.web_gui_action("http://localhost:8384".to_string()) {
+            Action::OpenWebGui(url) => assert_eq!(url, "http://localhost:8384"),
+            other => panic!("unexpected action: {other:?}"),
+        }
         app.settings.connection.auth_enabled = true;
         app.settings.connection.username = "moi".to_string();
         app.settings.connection.password = "mot de passe".to_string();
-        assert_eq!(
-            app.web_gui_url("http://localhost:8384/"),
-            "http://moi:mot%20de%20passe@localhost:8384/"
-        );
-        // Credentials already in the URL are kept as they are.
-        assert_eq!(
-            app.web_gui_url("http://moi:secret@localhost:8384"),
-            "http://moi:secret@localhost:8384"
-        );
+        match app.web_gui_action("http://localhost:8384/".to_string()) {
+            Action::OpenWebGuiAuth {
+                url,
+                username,
+                password,
+            } => {
+                assert_eq!(url, "http://localhost:8384/");
+                assert_eq!(username, "moi");
+                assert_eq!(password, "mot de passe");
+            }
+            other => panic!("unexpected action: {other:?}"),
+        }
+        app.settings.connection.auth_enabled = false;
+        match app.web_gui_action("http://localhost:8384".to_string()) {
+            Action::OpenWebGui(_) => {}
+            other => panic!("unexpected action: {other:?}"),
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

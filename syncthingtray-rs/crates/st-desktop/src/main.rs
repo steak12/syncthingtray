@@ -13,6 +13,8 @@ use st_core::settings::{AppSettings, ConnectionSettings};
 use st_ui::app::{launch_action, Action, Message, StApp};
 use st_ui::session::{self, Command, SessionUpdate};
 
+mod web_proxy;
+
 struct DesktopApp {
     app: StApp,
     runtime: tokio::runtime::Runtime,
@@ -22,6 +24,8 @@ struct DesktopApp {
     /// Sends commands to the running session.
     commands: Option<mpsc::UnboundedSender<Command>>,
     session_task: Option<tokio::task::JoinHandle<()>>,
+    /// Local proxy that logs the browser in to the Syncthing web interface.
+    web_proxy: Option<web_proxy::CachedProxy>,
 }
 
 impl DesktopApp {
@@ -58,6 +62,7 @@ impl DesktopApp {
             launcher,
             commands: None,
             session_task: None,
+            web_proxy: None,
         }
     }
 
@@ -117,6 +122,31 @@ impl DesktopApp {
                     ctx.request_repaint();
                 }
             }
+            Action::OpenWebGuiAuth {
+                url,
+                username,
+                password,
+            } => {
+                let opened = if url.trim().to_ascii_lowercase().starts_with("http://") {
+                    // Browsers strip user:pass from URLs: open a local proxy
+                    // that adds the Authorization header to every request.
+                    web_proxy::url_for(
+                        &mut self.web_proxy,
+                        self.runtime.handle(),
+                        &url,
+                        &username,
+                        &password,
+                    )
+                    .and_then(|proxy_url| open_external(&proxy_url).map_err(|err| err.to_string()))
+                } else {
+                    credentials_url(&url, &username, &password)
+                        .and_then(|target| open_external(&target).map_err(|err| err.to_string()))
+                };
+                if let Err(err) = opened {
+                    notice(&sender, format!("Impossible d'ouvrir le navigateur : {err}"), false);
+                    ctx.request_repaint();
+                }
+            }
             Action::Retry => {}
             Action::RetryConnection(connection) => {
                 // "Réessayer" restarts the built-in Syncthing when it is
@@ -141,9 +171,18 @@ impl DesktopApp {
                 self.start_session(connection, &ctx);
                 ctx.request_repaint();
             }
-            Action::StopSyncthing => {
+            Action::StopSyncthing(connection) => {
                 let result = self.launcher.kill();
                 let _ = sender.send(Message::LauncherStopped(result.map_err(|err| err.to_string())));
+                // Syncthing may not be our child (started earlier or already
+                // running): ask it to stop through its API as well.
+                self.runtime.spawn(async move {
+                    if let Ok(client) = connection.build_client() {
+                        if client.detect_flavor().await.is_ok() {
+                            let _ = client.shutdown().await;
+                        }
+                    }
+                });
                 ctx.request_repaint();
             }
             Action::PickBinary => {
@@ -172,6 +211,19 @@ impl eframe::App for DesktopApp {
             self.run(action, &ctx);
         }
     }
+}
+
+/// URL with the user name and password in it. Used for HTTPS, where the
+/// local HTTP proxy is not available.
+fn credentials_url(url: &str, username: &str, password: &str) -> Result<String, String> {
+    let mut parsed = url::Url::parse(url.trim()).map_err(|err| err.to_string())?;
+    parsed
+        .set_username(username)
+        .map_err(|_| "nom d'utilisateur invalide dans l'adresse".to_string())?;
+    parsed
+        .set_password((!password.is_empty()).then_some(password))
+        .map_err(|_| "mot de passe invalide dans l'adresse".to_string())?;
+    Ok(parsed.to_string())
 }
 
 fn notice(sender: &mpsc::UnboundedSender<Message>, text: String, ok: bool) {

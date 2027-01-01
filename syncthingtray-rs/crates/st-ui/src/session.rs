@@ -638,6 +638,10 @@ fn config_error(err: &Error, url: &str) -> String {
                 // Syncthing answers in English: show a clear French message.
                 return "L'identifiant de l'appareil n'est pas valide. Copie l'identifiant complet de l'autre appareil (56 caractères, lettres et chiffres de 2 à 7).".to_string();
             }
+            if lower.contains("already exists") || lower.contains("duplicate") || lower.contains("en double") {
+                // Duplicate folder or device ID: tell the user what to fix.
+                return "Cet identifiant existe déjà dans Syncthing. Corrige l'identifiant en double ou modifie l'élément existant.".to_string();
+            }
             format!("Syncthing a refusé la modification (HTTP {status}) : {body}")
         }
         _ => crate::wizard::friendly_error(err, url),

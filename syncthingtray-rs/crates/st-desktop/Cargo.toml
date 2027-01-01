@@ -12,4 +12,5 @@ eframe = { version = "0.38", default-features = false, features = ["clipboard", 
 rfd = "0.15"
 st-core = { path = "../st-core" }
 st-ui = { path = "../st-ui" }
-tokio = { version = "1", features = ["rt-multi-thread", "time", "net"] }
+tokio = { version = "1", features = ["rt-multi-thread", "time", "net", "io-util"] }
+url = "2"

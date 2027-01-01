@@ -2463,6 +2463,16 @@ fn device_editor_ui(
                 ui,
                 "Colle l'identifiant complet de l'autre appareil (56 caractères). Affiche le tien avec l'icône QR en haut à droite.",
             );
+            // Warn at once when the pasted ID belongs to a device that is
+            // already in the list: it must be fixed before saving.
+            let pasted = editor.id.trim();
+            if valid_device_id(pasted) && snapshot.devs.iter().any(|dev| dev.id == pasted) {
+                ui.label(
+                    RichText::new("Cet identifiant est déjà utilisé par un autre appareil de la liste. Corrige-le avant d'enregistrer.")
+                        .size(12.5)
+                        .color(theme::ERROR),
+                );
+            }
         }
         form_text(ui, "Nom", &mut editor.name);
         form_text(ui, "Adresses", &mut editor.addresses);
@@ -3480,30 +3490,42 @@ mod tests {
 
     #[test]
     fn folder_path_expands_home_and_refuses_relative_paths() {
-        let home = Path::new("/home/morgan");
+        // The home path must be absolute on the system that runs the test.
+        let home = if cfg!(windows) {
+            Path::new(r"C:\Users\morgan")
+        } else {
+            Path::new("/home/morgan")
+        };
+        let home_text = home.display().to_string();
+        let expected = home
+            .join("Sync")
+            .join("Documents")
+            .display()
+            .to_string();
         assert_eq!(
             resolve_folder_path("~/Sync/Documents", Some(home)).unwrap(),
-            "/home/morgan/Sync/Documents"
+            expected
+        );
+        assert_eq!(resolve_folder_path("~", Some(home)).unwrap(), home_text);
+        let absolute = home.join("var").join("sync").join("docs");
+        let absolute_text = absolute.display().to_string();
+        assert_eq!(
+            resolve_folder_path(&format!("  {absolute_text}  "), Some(home)).unwrap(),
+            absolute_text
         );
         assert_eq!(
-            resolve_folder_path("~", Some(home)).unwrap(),
-            "/home/morgan"
-        );
-        assert_eq!(
-            resolve_folder_path("  /var/sync/docs  ", Some(home)).unwrap(),
-            "/var/sync/docs"
-        );
-        assert_eq!(
-            resolve_folder_path("\"/var/sync/docs\"", Some(home)).unwrap(),
-            "/var/sync/docs"
+            resolve_folder_path(&format!("\"{absolute_text}\""), Some(home)).unwrap(),
+            absolute_text
         );
         // A relative path would be created inside the working directory of
         // Syncthing: it is refused with a clear message.
         let err = resolve_folder_path("test", Some(home)).unwrap_err();
         assert!(err.contains("chemin complet"), "{err}");
         // The example uses the real home folder of the user.
-        assert!(err.contains("/home/morgan/Documents"), "{err}");
-        assert!(!err.contains("C:\\Users"), "{err}");
+        assert!(
+            err.contains(&home.join("Documents").display().to_string()),
+            "{err}"
+        );
         let err = resolve_folder_path("../Partages/Exemple", Some(home)).unwrap_err();
         assert!(err.contains("chemin complet"), "{err}");
         let err = resolve_folder_path("~moi/test", Some(home)).unwrap_err();
@@ -3512,7 +3534,8 @@ mod tests {
         assert!(err.contains("dossier personnel"), "{err}");
         assert!(resolve_folder_path("   ", Some(home)).is_err());
         // Non-conventional characters are refused before anything is created.
-        let err = resolve_folder_path("C:\\Temp\\<test>", Some(home)).unwrap_err();
+        let forbidden = format!("{}<test>", home.display());
+        let err = resolve_folder_path(&forbidden, Some(home)).unwrap_err();
         assert!(err.contains("caractère interdit"), "{err}");
         let err = resolve_folder_path("~/Sync/Test*", Some(home)).unwrap_err();
         assert!(err.contains("caractère interdit"), "{err}");
