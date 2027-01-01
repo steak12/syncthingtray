@@ -9,6 +9,7 @@ repository.workspace = true
 
 [dependencies]
 eframe = { version = "0.38", default-features = false, features = ["clipboard", "default_fonts", "glow", "wayland", "x11"] }
+rfd = "0.15"
 st-core = { path = "../st-core" }
 st-ui = { path = "../st-ui" }
-tokio = { version = "1", features = ["rt-multi-thread", "time", "net"] }
+tokio = { version = "1", features = ["rt-multi-thread", "time"] }

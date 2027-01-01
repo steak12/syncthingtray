@@ -191,6 +191,18 @@ impl SyncthingLauncher {
         Ok(())
     }
 
+    /// Stops Syncthing at once, without waiting. Used by the "Arrêter" button.
+    pub fn kill(&mut self) -> Result<()> {
+        self.manually_stopped = true;
+        let Some(mut child) = self.child.take() else {
+            self.started_at = None;
+            return Ok(());
+        };
+        let result = child.start_kill();
+        self.started_at = None;
+        result.map_err(|err| Error::Launcher(err.to_string()))
+    }
+
     /// Stops and starts Syncthing again.
     pub async fn restart(
         &mut self,

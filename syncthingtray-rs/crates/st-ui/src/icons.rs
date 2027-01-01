@@ -35,6 +35,7 @@ pub enum Icon {
     Moon,
     Info,
     Heart,
+    Qr,
 }
 
 /// Paints `icon` inside `rect` (a square) using `color`.
@@ -292,6 +293,47 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
                 p(13.3, 18.6),
                 p(12.0, 20.2),
             ]);
+        }
+        Icon::Qr => {
+            // Three finder squares and a few modules, like a QR code.
+            rounded(3.4, 3.4, 10.2, 10.2, 1.4);
+            rounded(13.8, 3.4, 20.6, 10.2, 1.4);
+            rounded(3.4, 13.8, 10.2, 20.6, 1.4);
+            painter.rect_filled(
+                Rect::from_min_max(p(6.0, 6.0), p(7.6, 7.6)),
+                CornerRadius::ZERO,
+                color,
+            );
+            painter.rect_filled(
+                Rect::from_min_max(p(16.4, 6.0), p(18.0, 7.6)),
+                CornerRadius::ZERO,
+                color,
+            );
+            painter.rect_filled(
+                Rect::from_min_max(p(6.0, 16.4), p(7.6, 18.0)),
+                CornerRadius::ZERO,
+                color,
+            );
+            painter.rect_filled(
+                Rect::from_min_max(p(13.8, 13.8), p(15.6, 15.6)),
+                CornerRadius::ZERO,
+                color,
+            );
+            painter.rect_filled(
+                Rect::from_min_max(p(17.6, 13.8), p(20.6, 15.4)),
+                CornerRadius::ZERO,
+                color,
+            );
+            painter.rect_filled(
+                Rect::from_min_max(p(13.8, 17.4), p(15.6, 20.6)),
+                CornerRadius::ZERO,
+                color,
+            );
+            painter.rect_filled(
+                Rect::from_min_max(p(17.8, 18.2), p(20.6, 20.6)),
+                CornerRadius::ZERO,
+                color,
+            );
         }
     }
 }
