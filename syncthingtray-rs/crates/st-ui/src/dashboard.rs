@@ -171,6 +171,10 @@ pub struct Management {
     pub show_device_id: bool,
     /// True after the device ID was copied to the clipboard.
     pub device_id_copied: bool,
+    /// Search text of the folders page (name, ID or path).
+    pub folder_filter: String,
+    /// Search text of the devices page (name, ID or address).
+    pub device_filter: String,
     /// Page to show on the next frame.
     pub goto: Option<Page>,
 }
@@ -343,6 +347,10 @@ fn header_text(page: Page, snapshot: Option<&SessionSnapshot>) -> (String, Strin
         Page::Settings => (
             "Réglages".to_string(),
             "Les modifications sont enregistrées automatiquement.".to_string(),
+        ),
+        Page::About => (
+            "À propos".to_string(),
+            "Version, licence et liens utiles.".to_string(),
         ),
     }
 }
@@ -1400,16 +1408,117 @@ pub fn folders_ui(
         });
         return;
     }
+    search_field(
+        ui,
+        &mut mgmt.folder_filter,
+        "Rechercher un dossier (nom, ID, chemin)…",
+        accent,
+    );
+    ui.add_space(12.0);
+    let query = mgmt.folder_filter.trim().to_string();
+    let dirs: Vec<&Dir> = snapshot
+        .dirs
+        .iter()
+        .filter(|dir| folder_matches(dir, &query))
+        .collect();
+    if dirs.is_empty() {
+        theme::card(ui, |ui| {
+            ui.vertical_centered(|ui| {
+                ui.add_space(6.0);
+                ui.label(RichText::new("Aucun résultat").size(17.0).strong());
+                ui.label(
+                    RichText::new(format!("Aucun dossier ne correspond à « {query} »."))
+                        .size(13.0)
+                        .color(muted),
+                );
+                ui.add_space(4.0);
+                if theme::tonal_button(ui, "Effacer la recherche", accent, true).clicked() {
+                    mgmt.folder_filter.clear();
+                }
+                ui.add_space(6.0);
+            });
+        });
+        return;
+    }
     // One big white card with the folders as rows separated by thin lines,
     // like the courses list of the reference design.
     theme::card(ui, |ui| {
-        for (index, dir) in snapshot.dirs.iter().enumerate() {
+        for (index, dir) in dirs.iter().enumerate() {
             folder_list_row(ui, index, dir, snapshot, accent, actions, mgmt);
-            if index + 1 < snapshot.dirs.len() {
+            if index + 1 < dirs.len() {
                 row_divider(ui);
             }
         }
     });
+}
+
+/// Rounded search field with a magnifier icon and a clear icon when it has
+/// text. Used at the top of the folders and devices pages.
+fn search_field(ui: &mut egui::Ui, value: &mut String, placeholder: &str, accent: Color32) {
+    let border = ui.visuals().widgets.noninteractive.bg_stroke.color;
+    let input = ui.visuals().extreme_bg_color;
+    let muted = theme::muted_text(ui);
+    egui::Frame::new()
+        .fill(input)
+        .stroke(egui::Stroke::new(1.0, border))
+        .corner_radius(egui::CornerRadius::same(theme::BUTTON_RADIUS))
+        .inner_margin(egui::Margin::symmetric(12, 7))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                icons::icon(ui, Icon::Search, 16.0, muted);
+                let clear_width = if value.is_empty() { 0.0 } else { 26.0 };
+                let width = (ui.available_width() - clear_width).max(60.0);
+                ui.add(
+                    egui::TextEdit::singleline(value)
+                        .frame(egui::Frame::NONE)
+                        .hint_text(placeholder)
+                        .desired_width(width),
+                );
+                if !value.is_empty() {
+                    let (rect, response) =
+                        ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::click());
+                    if ui.is_rect_visible(rect) {
+                        let color = if response.hovered() { accent } else { muted };
+                        icons::paint(ui.painter(), rect, Icon::Close, color);
+                    }
+                    if response
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text("Effacer la recherche")
+                        .clicked()
+                    {
+                        value.clear();
+                    }
+                }
+            });
+        });
+}
+
+/// True when the folder matches the search text (name, ID or path).
+pub(crate) fn folder_matches(dir: &Dir, query: &str) -> bool {
+    let query = query.trim().to_lowercase();
+    if query.is_empty() {
+        return true;
+    }
+    dir.display_name().to_lowercase().contains(&query)
+        || dir.id.to_lowercase().contains(&query)
+        || dir.path.to_lowercase().contains(&query)
+}
+
+/// True when the device matches the search text (name, ID or address).
+pub(crate) fn device_matches(dev: &Dev, query: &str) -> bool {
+    let query = query.trim().to_lowercase();
+    if query.is_empty() {
+        return true;
+    }
+    dev.display_name().to_lowercase().contains(&query)
+        || dev.id.to_lowercase().contains(&query)
+        || dev.connection_address.to_lowercase().contains(&query)
+        || dev
+            .addresses
+            .iter()
+            .any(|address| address.to_lowercase().contains(&query))
 }
 
 /// Placeholder card shown while Syncthing is not available on the folders
@@ -1731,10 +1840,42 @@ pub fn devices_ui(
         });
         return;
     }
+    search_field(
+        ui,
+        &mut mgmt.device_filter,
+        "Rechercher un appareil (nom, ID, adresse)…",
+        accent,
+    );
+    ui.add_space(12.0);
+    let query = mgmt.device_filter.trim().to_string();
+    let devices: Vec<&Dev> = snapshot
+        .devs
+        .iter()
+        .filter(|dev| device_matches(dev, &query))
+        .collect();
+    if devices.is_empty() {
+        theme::card(ui, |ui| {
+            ui.vertical_centered(|ui| {
+                ui.add_space(6.0);
+                ui.label(RichText::new("Aucun résultat").size(17.0).strong());
+                ui.label(
+                    RichText::new(format!("Aucun appareil ne correspond à « {query} »."))
+                        .size(13.0)
+                        .color(muted),
+                );
+                ui.add_space(4.0);
+                if theme::tonal_button(ui, "Effacer la recherche", accent, true).clicked() {
+                    mgmt.device_filter.clear();
+                }
+                ui.add_space(6.0);
+            });
+        });
+        return;
+    }
     theme::card(ui, |ui| {
-        for (index, dev) in snapshot.devs.iter().enumerate() {
+        for (index, dev) in devices.iter().enumerate() {
             device_list_row(ui, index, dev, snapshot, accent, actions, mgmt);
-            if index + 1 < snapshot.devs.len() {
+            if index + 1 < devices.len() {
                 row_divider(ui);
             }
         }
@@ -3390,6 +3531,36 @@ mod tests {
             }),
             "18:00:00 AVERT. main prêt"
         );
+    }
+
+    #[test]
+    fn search_filters_folders_and_devices() {
+        let dir = Dir {
+            id: "docs".to_string(),
+            label: "Documents".to_string(),
+            path: "C:\\Users\\moi\\Documents".to_string(),
+            ..Default::default()
+        };
+        assert!(folder_matches(&dir, ""));
+        assert!(folder_matches(&dir, "  "));
+        assert!(folder_matches(&dir, "docu"));
+        assert!(folder_matches(&dir, "DOCS"));
+        assert!(folder_matches(&dir, "users\\moi"));
+        assert!(!folder_matches(&dir, "photos"));
+
+        let dev = Dev {
+            id: "REMOTE-ID".to_string(),
+            name: "Portable".to_string(),
+            connection_address: "192.168.1.20:22000".to_string(),
+            addresses: vec!["dynamic".to_string(), "10.0.0.2:22000".to_string()],
+            ..Default::default()
+        };
+        assert!(device_matches(&dev, ""));
+        assert!(device_matches(&dev, "port"));
+        assert!(device_matches(&dev, "remote-id"));
+        assert!(device_matches(&dev, "192.168"));
+        assert!(device_matches(&dev, "10.0.0.2"));
+        assert!(!device_matches(&dev, "bureau"));
     }
 
     #[test]

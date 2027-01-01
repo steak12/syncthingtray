@@ -62,7 +62,29 @@ pub enum Page {
     Devices,
     Journal,
     Settings,
+    About,
 }
+
+/// Category of the settings page, used by the shortcut pills at the top.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SettingsSection {
+    Connection,
+    Launcher,
+    Startup,
+    Appearance,
+    Notifications,
+    Wizard,
+}
+
+/// Categories of the settings page, in the same order as the cards below.
+const SETTINGS_SECTIONS: [(SettingsSection, &str); 6] = [
+    (SettingsSection::Connection, "Connexion"),
+    (SettingsSection::Launcher, "Syncthing intégré"),
+    (SettingsSection::Startup, "Démarrage"),
+    (SettingsSection::Appearance, "Apparence"),
+    (SettingsSection::Notifications, "Notifications"),
+    (SettingsSection::Wizard, "Assistant"),
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum WizardStep {
@@ -109,6 +131,10 @@ pub struct StApp {
     /// Native window theme last sent to the shell.
     window_theme: Option<egui::SystemTheme>,
     notice: Option<(String, bool)>,
+    /// Category highlighted in the settings shortcut bar.
+    settings_section: SettingsSection,
+    /// Category to scroll to on the next frame.
+    settings_scroll_to: Option<SettingsSection>,
     /// Inline editors of folders and devices, plus page changes from menus.
     management: dashboard::Management,
 }
@@ -143,6 +169,8 @@ impl StApp {
             show_password: false,
             window_theme: None,
             notice: None,
+            settings_section: SettingsSection::Connection,
+            settings_scroll_to: None,
             management: dashboard::Management::default(),
         }
     }
@@ -267,7 +295,10 @@ impl StApp {
                     self.navigate_to(target);
                 }
                 ui.add_space(18.0);
-                if self.page != Page::Settings {
+                if self.page == Page::Settings {
+                    self.settings_tabs_ui(ui, accent);
+                    ui.add_space(12.0);
+                } else {
                     self.notice_ui(ui);
                 }
                 egui::ScrollArea::vertical()
@@ -367,6 +398,7 @@ impl StApp {
                 actions,
             ),
             Page::Settings => self.settings_page_ui(ui, actions),
+            Page::About => self.about_page_ui(ui, accent, actions),
         }
         for action in &actions[before..] {
             if matches!(action, Action::Session(Command::FetchLog)) {
@@ -452,6 +484,8 @@ impl StApp {
         self.test = TestState::Idle;
         self.page = Page::Settings;
         self.notice = None;
+        self.settings_section = SettingsSection::Connection;
+        self.settings_scroll_to = None;
     }
 
     fn save_settings(&mut self) {
@@ -518,6 +552,7 @@ impl StApp {
             (Page::Folders, "Dossiers", Icon::Folder),
             (Page::Devices, "Appareils", Icon::Devices),
             (Page::Journal, "Journal", Icon::Journal),
+            (Page::About, "À propos", Icon::Info),
         ] {
             if nav_button(ui, self.page == page, label, icon, accent).clicked() {
                 target = Some(page);
@@ -634,7 +669,7 @@ impl StApp {
             ui.add_space(6.0);
             changed |= text_field(ui, "Adresse du GUI", &mut draft.url, false);
             changed |= https_checkbox(ui, &mut draft.url);
-            changed |= secret_field(ui, "Clé API", &mut draft.api_key, show_api_key);
+            changed |= secret_field(ui, "Clé API", &mut draft.api_key, show_api_key, accent);
             changed |= ui
                 .checkbox(
                     &mut draft.auth_enabled,
@@ -643,7 +678,13 @@ impl StApp {
                 .changed();
             if draft.auth_enabled {
                 changed |= text_field(ui, "Nom d'utilisateur", &mut draft.username, false);
-                changed |= secret_field(ui, "Mot de passe", &mut draft.password, show_password);
+                changed |= secret_field(
+                    ui,
+                    "Mot de passe",
+                    &mut draft.password,
+                    show_password,
+                    accent,
+                );
             }
             ui.add_space(8.0);
             ui.horizontal(|ui| {
@@ -776,14 +817,47 @@ impl StApp {
     /// section caption above each white card, and rows with the label and its
     /// explanation on the left and the control on the right. Every change is
     /// saved at once; there is no "Enregistrer" button.
+    /// Shortcut pills at the top of the settings page. A click scrolls the
+    /// single settings page to the matching category.
+    fn settings_tabs_ui(&mut self, ui: &mut egui::Ui, accent: Color32) {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
+            for (section, label) in SETTINGS_SECTIONS {
+                let kind = if self.settings_section == section {
+                    theme::PillKind::Tonal
+                } else {
+                    theme::PillKind::Soft
+                };
+                if theme::pill_button(ui, label, kind, accent, true).clicked() {
+                    self.settings_section = section;
+                    self.settings_scroll_to = Some(section);
+                }
+            }
+        });
+    }
+
     fn settings_page_ui(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         self.notice_ui(ui);
+        let was_pending = self.settings_scroll_to.is_some();
+        let mut tops: Vec<(SettingsSection, f32)> = Vec::new();
 
-        setting_caption(ui, "Connexion");
+        let caption = section_caption(
+            ui,
+            "Connexion",
+            SettingsSection::Connection,
+            &mut self.settings_scroll_to,
+        );
+        tops.push((SettingsSection::Connection, caption.rect.top()));
         let commit_connection = self.connection_settings_ui(ui, actions);
         ui.add_space(SECTION_GAP);
 
-        setting_caption(ui, "Syncthing intégré");
+        let caption = section_caption(
+            ui,
+            "Syncthing intégré",
+            SettingsSection::Launcher,
+            &mut self.settings_scroll_to,
+        );
+        tops.push((SettingsSection::Launcher, caption.rect.top()));
         let (find, start) = self.launcher_settings_ui(ui);
         if find {
             find_binary_into(&mut self.settings_draft, &mut self.notice);
@@ -793,19 +867,43 @@ impl StApp {
         }
         ui.add_space(SECTION_GAP);
 
-        setting_caption(ui, "Démarrage");
+        let caption = section_caption(
+            ui,
+            "Démarrage",
+            SettingsSection::Startup,
+            &mut self.settings_scroll_to,
+        );
+        tops.push((SettingsSection::Startup, caption.rect.top()));
         self.startup_settings_ui(ui);
         ui.add_space(SECTION_GAP);
 
-        setting_caption(ui, "Apparence");
+        let caption = section_caption(
+            ui,
+            "Apparence",
+            SettingsSection::Appearance,
+            &mut self.settings_scroll_to,
+        );
+        tops.push((SettingsSection::Appearance, caption.rect.top()));
         self.appearance_settings_ui(ui);
         ui.add_space(SECTION_GAP);
 
-        setting_caption(ui, "Notifications");
+        let caption = section_caption(
+            ui,
+            "Notifications",
+            SettingsSection::Notifications,
+            &mut self.settings_scroll_to,
+        );
+        tops.push((SettingsSection::Notifications, caption.rect.top()));
         self.notifications_settings_ui(ui);
         ui.add_space(SECTION_GAP);
 
-        setting_caption(ui, "Assistant");
+        let caption = section_caption(
+            ui,
+            "Assistant",
+            SettingsSection::Wizard,
+            &mut self.settings_scroll_to,
+        );
+        tops.push((SettingsSection::Wizard, caption.rect.top()));
         let accent = theme::accent_color(&self.settings_draft.accent, ui.visuals().dark_mode);
         let mut restart = false;
         theme::card(ui, |ui| {
@@ -828,6 +926,15 @@ impl StApp {
         self.autosave_settings();
         if commit_connection {
             self.commit_connection_draft();
+        }
+        // Extra room after the last section so it can scroll to the top.
+        ui.add_space(140.0);
+        // The highlighted category follows the section at the top of the view.
+        if !was_pending && self.settings_scroll_to.is_none() {
+            let threshold = ui.clip_rect().top() + 72.0;
+            if let Some((section, _)) = tops.iter().rev().find(|(_, top)| *top <= threshold) {
+                self.settings_section = *section;
+            }
         }
     }
 
@@ -1063,32 +1170,16 @@ impl StApp {
         let accent = theme::accent_color(&self.settings_draft.accent, dark);
         let settings = &mut self.settings_draft;
         theme::card(ui, |ui| {
-            setting_row_control(
+            let total = ui.available_width();
+            let control_width = 286.0_f32.min((total - 160.0).max(170.0));
+            setting_row_sized(
                 ui,
                 "setting_theme",
                 "Thème",
-                "Clair, sombre, ou comme le système.",
+                "Suivre l'apparence du système ou choisir un mode.",
+                control_width,
                 |ui| {
-                    egui::ComboBox::from_id_salt("theme_mode")
-                        .selected_text(theme_label(settings.theme))
-                        .width(150.0)
-                        .show_ui(ui, |ui| {
-                            ui.selectable_value(
-                                &mut settings.theme,
-                                ThemeMode::System,
-                                theme_label(ThemeMode::System),
-                            );
-                            ui.selectable_value(
-                                &mut settings.theme,
-                                ThemeMode::Light,
-                                theme_label(ThemeMode::Light),
-                            );
-                            ui.selectable_value(
-                                &mut settings.theme,
-                                ThemeMode::Dark,
-                                theme_label(ThemeMode::Dark),
-                            );
-                        });
+                    theme_selector(ui, &mut settings.theme, accent);
                 },
             );
             setting_divider(ui);
@@ -1111,13 +1202,14 @@ impl StApp {
                 },
             );
             setting_divider(ui);
-            setting_row_control(
+            setting_row(
                 ui,
                 "setting_accent_current",
                 "Couleur actuelle",
                 "Couleur du thème par défaut si aucune n'est choisie.",
                 |ui| {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
                         let current = theme::accent_color(&settings.accent, dark);
                         swatch(ui, current);
                         let label = if settings.accent.trim().is_empty() {
@@ -1189,6 +1281,101 @@ impl StApp {
         });
     }
 
+    /// "À propos" page: version, licence, links and credits.
+    fn about_page_ui(&mut self, ui: &mut egui::Ui, accent: Color32, actions: &mut Vec<Action>) {
+        let dark = ui.visuals().dark_mode;
+        let muted = theme::muted_text(ui);
+        let version = env!("CARGO_PKG_VERSION");
+        theme::card(ui, |ui| {
+            ui.horizontal_top(|ui| {
+                icons::brand(ui, 56.0, accent);
+                ui.add_space(8.0);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 3.0;
+                    ui.label(RichText::new("Syncthing Tray").size(22.0).strong());
+                    ui.label(
+                        RichText::new(format!("Version {version} · Licence GPL-2.0-or-later"))
+                            .size(13.0)
+                            .color(muted),
+                    );
+                    ui.label(
+                        RichText::new("Application de bureau pour suivre et piloter Syncthing.")
+                            .size(13.0)
+                            .color(muted),
+                    );
+                });
+            });
+            ui.add_space(16.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
+                if theme::soft_button(ui, "Dépôt GitHub", accent, true).clicked() {
+                    actions.push(Action::OpenWebGui(PROJECT_URL.to_string()));
+                }
+                if theme::soft_button(ui, "Signaler un bug", accent, true).clicked() {
+                    actions.push(Action::OpenWebGui(PROJECT_ISSUES_URL.to_string()));
+                }
+                if theme::soft_button(ui, "Site de Syncthing", accent, true).clicked() {
+                    actions.push(Action::OpenWebGui(SYNCTHING_URL.to_string()));
+                }
+                if theme::soft_button(ui, "Copier la version", accent, true).clicked() {
+                    ui.ctx().copy_text(format!("Syncthing Tray {version}"));
+                }
+            });
+        });
+        ui.add_space(SECTION_GAP);
+        theme::card(ui, |ui| {
+            card_title(ui, "À propos du projet");
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new(
+                    "Syncthing Tray (Rust) est une réécriture en Rust de Syncthing Tray, créé par Martchus. Le projet d'origine et ses contributeurs gardent tous les crédits de l'idée et de l'application d'origine.",
+                )
+                .size(13.5)
+                .color(muted),
+            );
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new(
+                    "L'application se connecte à Syncthing par son API REST et reprend les codes visuels du design « Course Sync ». Elle n'est pas affiliée au projet Syncthing.",
+                )
+                .size(13.5)
+                .color(muted),
+            );
+            ui.add_space(12.0);
+            if theme::soft_button(ui, "Projet d'origine (Martchus)", accent, true).clicked() {
+                actions.push(Action::OpenWebGui(ORIGINAL_PROJECT_URL.to_string()));
+            }
+        });
+        ui.add_space(SECTION_GAP);
+        theme::card(ui, |ui| {
+            ui.horizontal_top(|ui| {
+                icons::icon_tile(
+                    ui,
+                    Icon::Heart,
+                    theme::accent_text(theme::SECONDARY, dark),
+                    theme::SECONDARY.gamma_multiply(if dark { 0.24 } else { 0.13 }),
+                    38.0,
+                );
+                ui.add_space(4.0);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 3.0;
+                    ui.label(RichText::new("Logiciel libre").size(15.0).strong());
+                    ui.label(
+                        RichText::new(
+                            "Le code source est publié sous licence GPL-2.0-or-later. Tu peux le lire, le modifier et le partager dans les mêmes conditions.",
+                        )
+                        .size(13.0)
+                        .color(muted),
+                    );
+                });
+            });
+            ui.add_space(12.0);
+            if theme::soft_button(ui, "Texte de la licence GPL-2.0", accent, true).clicked() {
+                actions.push(Action::OpenWebGui(GPL_URL.to_string()));
+            }
+        });
+    }
+
     /// Notice shown under the header (or at the top of the settings page) as
     /// a soft colored banner with an icon, instead of a bare colored line.
     fn notice_ui(&self, ui: &mut egui::Ui) {
@@ -1236,6 +1423,12 @@ const CARD_GAP: f32 = 12.0;
 const SECTION_GAP: f32 = 20.0;
 /// Width of the label column of the modal forms.
 const FORM_LABEL_WIDTH: f32 = 200.0;
+/// Links of the "À propos" page.
+const PROJECT_URL: &str = "https://github.com/steak12/syncthingtray";
+const PROJECT_ISSUES_URL: &str = "https://github.com/steak12/syncthingtray/issues";
+const SYNCTHING_URL: &str = "https://syncthing.net";
+const ORIGINAL_PROJECT_URL: &str = "https://github.com/Martchus/syncthingtray";
+const GPL_URL: &str = "https://www.gnu.org/licenses/old-licenses/gpl-2.0.html";
 
 fn card_title(ui: &mut egui::Ui, text: &str) {
     ui.label(RichText::new(text).size(17.0).strong());
@@ -1243,9 +1436,26 @@ fn card_title(ui: &mut egui::Ui, text: &str) {
 
 /// Small section caption above a settings card, like "Sync" in the reference
 /// settings screen.
-fn setting_caption(ui: &mut egui::Ui, text: &str) {
-    ui.label(RichText::new(text).size(13.5).strong());
+fn setting_caption(ui: &mut egui::Ui, text: &str) -> egui::Response {
+    let response = ui.label(RichText::new(text).size(13.5).strong());
     ui.add_space(8.0);
+    response
+}
+
+/// Section caption that scrolls to the top of the page when its category pill
+/// was clicked.
+fn section_caption(
+    ui: &mut egui::Ui,
+    text: &str,
+    section: SettingsSection,
+    scroll_to: &mut Option<SettingsSection>,
+) -> egui::Response {
+    let response = setting_caption(ui, text);
+    if *scroll_to == Some(section) {
+        ui.scroll_to_rect(response.rect, Some(egui::Align::Min));
+        *scroll_to = None;
+    }
+    response
 }
 
 /// Thin line between two rows of a settings card.
@@ -1265,10 +1475,24 @@ fn setting_row<R>(
     description: &str,
     add_control: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
-    let muted = theme::muted_text(ui);
     let total = ui.available_width();
     let control_width = (total * 0.44).clamp(170.0, 330.0);
-    let label_width = (total - control_width - 20.0).max(140.0);
+    setting_row_sized(ui, id, title, description, control_width, add_control)
+}
+
+/// [`setting_row`] with an explicit control width, used by the theme selector
+/// so its three segments stay readable.
+fn setting_row_sized<R>(
+    ui: &mut egui::Ui,
+    id: impl std::hash::Hash + std::fmt::Debug,
+    title: &str,
+    description: &str,
+    control_width: f32,
+    add_control: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    let muted = theme::muted_text(ui);
+    let total = ui.available_width();
+    let label_width = (total - control_width - 20.0).max(120.0);
     let mut result = None;
     egui::Grid::new(id)
         .num_columns(2)
@@ -1324,7 +1548,37 @@ fn setting_text_row(
     })
 }
 
-/// Secret field row with a small "Afficher / Masquer" action under the field.
+/// Secret field followed by its "Afficher / Masquer" button, on one line.
+fn secret_input(
+    ui: &mut egui::Ui,
+    value: &mut String,
+    show: &mut bool,
+    accent: Color32,
+) -> egui::Response {
+    let mut response = None;
+    let mut toggle = false;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let button_width = 96.0;
+        let width = (ui.available_width() - button_width - 6.0).max(60.0);
+        let edit = ui.add(
+            egui::TextEdit::singleline(value)
+                .password(!*show)
+                .desired_width(width),
+        );
+        let label = if *show { "Masquer" } else { "Afficher" };
+        if theme::pill_button(ui, label, theme::PillKind::Soft, accent, true).clicked() {
+            toggle = true;
+        }
+        response = Some(edit);
+    });
+    if toggle {
+        *show = !*show;
+    }
+    response.expect("secret input drawn")
+}
+
+/// Secret field row with its "Afficher / Masquer" button beside the field.
 fn setting_secret_row(
     ui: &mut egui::Ui,
     id: impl std::hash::Hash + std::fmt::Debug,
@@ -1335,30 +1589,78 @@ fn setting_secret_row(
     accent: Color32,
 ) -> (bool, bool) {
     setting_row(ui, id, title, description, |ui| {
-        let response = ui.add(
-            egui::TextEdit::singleline(value)
-                .password(!*show)
-                .desired_width(f32::INFINITY),
-        );
-        let typed = response.changed();
-        let left = response.lost_focus();
-        ui.add_space(2.0);
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let label = if *show { "Masquer" } else { "Afficher" };
-            if theme::pill_button(ui, label, theme::PillKind::Ghost, accent, true).clicked() {
-                *show = !*show;
-            }
-        });
-        (typed, left)
+        let response = secret_input(ui, value, show, accent);
+        (response.changed(), response.lost_focus())
     })
 }
 
-fn theme_label(mode: ThemeMode) -> &'static str {
-    match mode {
-        ThemeMode::System => "Système",
-        ThemeMode::Light => "Clair",
-        ThemeMode::Dark => "Sombre",
-    }
+/// Three-way theme selector drawn as one rounded bar with three segments.
+fn theme_selector(ui: &mut egui::Ui, mode: &mut ThemeMode, accent: Color32) -> bool {
+    let dark = ui.visuals().dark_mode;
+    let border = ui.visuals().widgets.noninteractive.bg_stroke.color;
+    let text_color = ui.visuals().text_color();
+    let mut changed = false;
+    egui::Frame::new()
+        .fill(theme::subtle_fill(ui))
+        .stroke(egui::Stroke::new(1.0, border))
+        .corner_radius(egui::CornerRadius::same(12))
+        .inner_margin(egui::Margin::same(3))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                let options = [
+                    (ThemeMode::System, "Système", Icon::Monitor),
+                    (ThemeMode::Light, "Clair", Icon::Sun),
+                    (ThemeMode::Dark, "Sombre", Icon::Moon),
+                ];
+                let width = ((ui.available_width() - 4.0) / 3.0).max(40.0);
+                for (value, label, icon) in options {
+                    let selected = *mode == value;
+                    let (rect, response) =
+                        ui.allocate_exact_size(egui::vec2(width, 32.0), egui::Sense::click());
+                    if ui.is_rect_visible(rect) {
+                        let painter = ui.painter();
+                        let fill = if selected {
+                            accent
+                        } else if response.hovered() {
+                            accent.gamma_multiply(if dark { 0.18 } else { 0.09 })
+                        } else {
+                            Color32::TRANSPARENT
+                        };
+                        painter.rect_filled(rect, egui::CornerRadius::same(9), fill);
+                        let fg = if selected {
+                            theme::on_accent(accent)
+                        } else {
+                            text_color
+                        };
+                        let galley = painter.layout_no_wrap(
+                            label.to_owned(),
+                            egui::FontId::proportional(12.5),
+                            fg,
+                        );
+                        let total = 15.0 + 5.0 + galley.size().x;
+                        let left = rect.center().x - total / 2.0;
+                        let icon_rect = egui::Rect::from_center_size(
+                            egui::pos2(left + 7.5, rect.center().y),
+                            egui::vec2(15.0, 15.0),
+                        );
+                        icons::paint(painter, icon_rect, icon, fg);
+                        painter.galley(
+                            egui::pos2(left + 20.0, rect.center().y - galley.size().y / 2.0),
+                            galley,
+                            fg,
+                        );
+                    }
+                    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if response.clicked() && *mode != value {
+                        *mode = value;
+                        changed = true;
+                    }
+                }
+            });
+        });
+    changed
 }
 
 /// One label / control line of the modal editors: the label is in a fixed
@@ -1451,7 +1753,7 @@ fn sidebar_action(ui: &mut egui::Ui, icon: Icon, label: &str, accent: Color32) -
         let painter = ui.painter();
         let radius = egui::CornerRadius::same(14);
         // Soft shadow: two translucent rounded rectangles below the button.
-        let shadow = egui::Color32::from_black_alpha(if dark { 70 } else { 16 });
+        let shadow = egui::Color32::from_black_alpha(if dark { 130 } else { 16 });
         painter.rect_filled(rect.translate(egui::vec2(0.0, 4.0)), radius, shadow);
         painter.rect_filled(rect.translate(egui::vec2(0.0, 2.0)), radius, shadow);
         let fill = if response.hovered() {
@@ -1533,10 +1835,15 @@ fn set_url_https(url: &mut String, https: bool) -> bool {
     changed
 }
 
-fn secret_field(ui: &mut egui::Ui, label: &str, value: &mut String, show: &mut bool) -> bool {
-    let changed = text_field(ui, label, value, !*show);
-    ui.checkbox(show, "Afficher");
-    changed
+fn secret_field(
+    ui: &mut egui::Ui,
+    label: &str,
+    value: &mut String,
+    show: &mut bool,
+    accent: Color32,
+) -> bool {
+    ui.label(label);
+    secret_input(ui, value, show, accent).changed()
 }
 
 fn swatch(ui: &mut egui::Ui, color: Color32) {
@@ -1917,12 +2224,19 @@ mod tests {
 
     /// Same as [`draw_frame`], with input events such as a key press.
     fn draw_frame_with_events(app: &mut StApp, events: Vec<egui::Event>) -> Vec<Action> {
+        draw_frame_at(app, egui::vec2(1040.0, 720.0), events).0
+    }
+
+    /// Same as [`draw_frame`] for a given window size; also returns the area
+    /// painted by the frame so tests can detect content wider than the window.
+    fn draw_frame_at(
+        app: &mut StApp,
+        size: egui::Vec2,
+        events: Vec<egui::Event>,
+    ) -> (Vec<Action>, egui::Rect) {
         let ctx = egui::Context::default();
         let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(1040.0, 720.0),
-            )),
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
             events,
             ..Default::default()
         };
@@ -1936,7 +2250,20 @@ mod tests {
         });
         // Headless: no renderer consumes the texture updates.
         output.textures_delta.clear();
-        actions
+        // Area painted by widgets. Full-height panel backgrounds are skipped:
+        // egui draws the central panel a few pixels wider when a scroll bar is
+        // visible. Card shadows are included, so they count as content.
+        let mut used = egui::Rect::NOTHING;
+        for clipped in &output.shapes {
+            let bounds = clipped.shape.visual_bounding_rect();
+            let panel_background = bounds.top() <= 0.5
+                && bounds.bottom() >= size.y - 0.5
+                && bounds.width() > size.x * 0.4;
+            if !panel_background {
+                used = used.union(bounds);
+            }
+        }
+        (actions, used)
     }
 
     fn sample_snapshot() -> SessionSnapshot {
@@ -2069,10 +2396,20 @@ mod tests {
             Page::Devices,
             Page::Journal,
             Page::Settings,
+            Page::About,
         ] {
             app.page = page;
             draw_frame(&mut app);
         }
+        // Search fields with text and with no match also draw.
+        app.page = Page::Folders;
+        app.management.folder_filter = "introuvable".to_string();
+        draw_frame(&mut app);
+        app.management.folder_filter.clear();
+        app.page = Page::Devices;
+        app.management.device_filter = "introuvable".to_string();
+        draw_frame(&mut app);
+        app.management.device_filter.clear();
         // Offline state also draws.
         let mut offline = sample_snapshot();
         offline.connected = false;
@@ -2080,7 +2417,14 @@ mod tests {
         offline.error = Some("Impossible de joindre Syncthing".to_string());
         offline.dirs.clear();
         app.handle(Message::Session(SessionUpdate::Snapshot(Box::new(offline))));
-        for page in [Page::Overview, Page::Folders, Page::Devices, Page::Journal] {
+        for page in [
+            Page::Overview,
+            Page::Folders,
+            Page::Devices,
+            Page::Journal,
+            Page::Settings,
+            Page::About,
+        ] {
             app.page = page;
             draw_frame(&mut app);
         }
@@ -2196,8 +2540,117 @@ mod tests {
         app.page = Page::Devices;
         app.management.new_device();
         check(&mut app, "device_editor");
-        app.management.edit_device(&snapshot.devs[1], &snapshot.dirs, false);
+        app.management
+            .edit_device(&snapshot.devs[1], &snapshot.dirs, false);
         check(&mut app, "device_editor");
+        app.management.editor_done();
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pages_fit_at_several_window_sizes() {
+        let dir = temp_dir("sizes");
+        let mut app = StApp::new(dir.join("settings.toml"), dir.join("st-desktop"));
+        app.detect_and_continue();
+        app.draft.connection.url = "http://localhost:8384".to_string();
+        app.draft.connection.api_key = "cle".to_string();
+        app.finish_wizard();
+        draw_frame(&mut app);
+        app.handle(Message::Session(SessionUpdate::Snapshot(Box::new(
+            sample_snapshot(),
+        ))));
+        app.handle(Message::Session(SessionUpdate::Log(vec![LogEntry {
+            when: "2026-01-01T10:00:00Z".to_string(),
+            message: "prêt".to_string(),
+            level: 1,
+            logger_name: "main".to_string(),
+        }])));
+
+        for (width, height) in [
+            (760.0, 520.0),
+            (900.0, 640.0),
+            (1040.0, 720.0),
+            (1440.0, 900.0),
+        ] {
+            for theme_mode in [ThemeMode::Light, ThemeMode::Dark] {
+                app.settings.theme = theme_mode;
+                app.settings_draft.theme = theme_mode;
+                for page in [
+                    Page::Overview,
+                    Page::Folders,
+                    Page::Devices,
+                    Page::Journal,
+                    Page::Settings,
+                    Page::About,
+                ] {
+                    app.page = page;
+                    // Two frames: the first one measures the content.
+                    draw_frame_at(&mut app, egui::vec2(width, height), Vec::new());
+                    let (_, used) = draw_frame_at(&mut app, egui::vec2(width, height), Vec::new());
+                    assert!(
+                        used.max.x <= width + 0.5,
+                        "{page:?} {theme_mode:?} at {width}x{height} is wider than the window: {used:?}"
+                    );
+                }
+            }
+        }
+        app.settings.theme = ThemeMode::Light;
+        app.settings_draft.theme = ThemeMode::Light;
+
+        // The folder editor still fits at larger sizes, and it stays usable
+        // (scrolls inside the window) on the minimum window size.
+        let mut snapshot = sample_snapshot();
+        let template_dev = snapshot.devs[1].clone();
+        for index in 0..5 {
+            let mut dev = template_dev.clone();
+            dev.id = format!("REMOTE-ID-{index}");
+            dev.name = format!("Appareil {index}");
+            snapshot.devs.push(dev);
+        }
+        let template_dir = snapshot.dirs[0].clone();
+        for index in 0..5 {
+            let mut folder = template_dir.clone();
+            folder.id = format!("dossier{index}");
+            folder.label = format!("Dossier {index}");
+            snapshot.dirs.push(folder);
+        }
+        app.handle(Message::Session(SessionUpdate::Snapshot(Box::new(
+            snapshot,
+        ))));
+        app.page = Page::Folders;
+        app.management.new_folder();
+        for (width, height) in [(1040.0, 720.0), (1280.0, 800.0), (1440.0, 900.0)] {
+            dashboard::clear_modal_sizes();
+            draw_frame_at(&mut app, egui::vec2(width, height), Vec::new());
+            draw_frame_at(&mut app, egui::vec2(width, height), Vec::new());
+            let sizes = dashboard::modal_sizes();
+            let (_, content, visible) = sizes
+                .iter()
+                .rev()
+                .find(|(kind, _, _)| kind == "folder_editor")
+                .unwrap_or_else(|| {
+                    panic!("folder_editor not drawn at {width}x{height}: {sizes:?}")
+                });
+            assert!(
+                *content <= *visible + 0.5,
+                "folder editor scrolls at {width}x{height}: content {content} > visible {visible}"
+            );
+        }
+        dashboard::clear_modal_sizes();
+        draw_frame_at(&mut app, egui::vec2(760.0, 520.0), Vec::new());
+        draw_frame_at(&mut app, egui::vec2(760.0, 520.0), Vec::new());
+        let sizes = dashboard::modal_sizes();
+        let (_, content, visible) = sizes
+            .iter()
+            .rev()
+            .find(|(kind, _, _)| kind == "folder_editor")
+            .unwrap_or_else(|| panic!("folder_editor not drawn at 760x520: {sizes:?}"));
+        assert!(
+            *visible > 300.0,
+            "folder editor too small at 760x520: {visible}"
+        );
+        assert!(*content > 0.0);
         app.management.editor_done();
 
         let _ = std::fs::remove_dir_all(&dir);

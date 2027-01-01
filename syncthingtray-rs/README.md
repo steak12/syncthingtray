@@ -92,7 +92,8 @@ The `st-android` crate is added in step 5.
     (like the course switches of the reference design), name, path, status and
     type tags, progress, sizes, last scan, last file, shared devices, remote
     completions, item errors, and a "Modifier" button on the right; the
-    right-click menu stays available on the whole row. "Ajouter un dossier"
+    right-click menu stays available on the whole row. A rounded search
+    field above the list filters folders by name, ID or path. "Ajouter un dossier"
     opens a large modal
     window (generated share ID, label, path, type and devices to share with)
     over a darkened interface. The window takes most of the available width and
@@ -110,6 +111,7 @@ The `st-android` crate is added in step 5.
   - devices: one white card with a row per device: pause switch on the left
     (the current device shows a device tile instead), name, ID, status tag,
     connection, version and traffic, completion, and "Modifier" on the right.
+    A rounded search field above the list filters devices by name, ID or address.
     "Ajouter un appareil" opens a modal window (device ID, name,
     addresses and folders to share with) over a darkened interface; the ID is
     the ID of the other device, obtained when the two devices are paired, and
@@ -124,12 +126,16 @@ The `st-android` crate is added in step 5.
     reads both the numeric levels of Syncthing v1 and the text levels of
     Syncthing v2 (`INFO`, `WARN`, ...), and null answers are shown as an empty
     log. Times are shown in the time zone of the user;
-  - settings page (gear button in the header): section captions ("Connexion",
-    "Syncthing intégré", "Démarrage", "Apparence", "Notifications",
-    "Assistant") above white cards with the label and its explanation on the
-    left and the control on the right: connection (address, HTTPS switch, API
-    key), built-in Syncthing, startup, interface (theme, accent swatches),
-    notifications and the button to restart the wizard. The
+  - settings page (gear button in the header): every setting is on one
+    scrolling page. Shortcut pills at the top ("Connexion", "Syncthing
+    intégré", "Démarrage", "Apparence", "Notifications", "Assistant")
+    scroll the page to the matching section and follow the section at the top
+    of the view. Section captions sit above white cards with the label and its
+    explanation on the left and the control on the right: connection (address,
+    HTTPS switch, API key with its "Afficher / Masquer" button beside the
+    field), built-in Syncthing, startup, interface (a three-segment theme
+    selector "Système / Clair / Sombre" and accent swatches), notifications
+    and the button to restart the wizard. The
     fields edit a buffer: typing never restarts the session or tries a
     connection. There is no "Enregistrer" button: appearance, notification,
     launcher and startup changes are written to `settings.toml` at once;
@@ -137,6 +143,9 @@ The `st-android` crate is added in step 5.
     the field loses focus, when the user clicks "Tester la connexion", or when
     the user leaves the settings page; the session then restarts once with
     the new connection. The autostart entry follows the startup setting;
+  - about page ("À propos" in the sidebar): logo, version, licence
+    GPL-2.0-or-later, links to the GitHub repository, the bug tracker, the
+    Syncthing site and the original project, and a button to copy the version;
   - text can be selected with the mouse and copied with Ctrl+C; the right-click
     menus of the pages also provide "Copier" actions;
   - cards take the full page width of the page area; the first-run wizard

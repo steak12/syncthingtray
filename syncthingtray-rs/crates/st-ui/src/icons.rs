@@ -29,6 +29,12 @@ pub enum Icon {
     ChevronRight,
     Pencil,
     Plus,
+    Search,
+    Monitor,
+    Sun,
+    Moon,
+    Info,
+    Heart,
 }
 
 /// Paints `icon` inside `rect` (a square) using `color`.
@@ -92,17 +98,30 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
             line(p(8.6, 16.0), p(13.2, 16.0));
         }
         Icon::Settings => {
+            // Cog with eight rounded teeth and a centre hole, drawn as one
+            // closed outline so it stays clean at header size.
             let center = p(12.0, 12.0);
-            circle(center, 3.1);
-            circle(center, 6.3);
+            let tip = 9.2 * k;
+            let root = 6.7 * k;
+            let mut points = Vec::new();
             for index in 0..8 {
-                let angle = index as f32 * std::f32::consts::TAU / 8.0;
-                let (sin, cos) = angle.sin_cos();
-                line(
-                    center + egui::vec2(cos * 6.4 * k, sin * 6.4 * k),
-                    center + egui::vec2(cos * 8.9 * k, sin * 8.9 * k),
-                );
+                let base = index as f32 * std::f32::consts::TAU / 8.0;
+                for step in 0..=2 {
+                    let angle = base - 0.34 + 0.085 * step as f32;
+                    points.push(center + egui::vec2(angle.cos() * root, angle.sin() * root));
+                }
+                for step in 0..=4 {
+                    let angle = base - 0.14 + 0.07 * step as f32;
+                    points.push(center + egui::vec2(angle.cos() * tip, angle.sin() * tip));
+                }
+                for step in 0..=2 {
+                    let angle = base + 0.17 + 0.085 * step as f32;
+                    points.push(center + egui::vec2(angle.cos() * root, angle.sin() * root));
+                }
             }
+            points.push(points[0]);
+            painter.add(egui::Shape::line(points, stroke));
+            circle(center, 2.55);
         }
         Icon::Pause => {
             let radius = CornerRadius::same((1.8 * k).round().max(1.0) as u8);
@@ -209,6 +228,70 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
         Icon::Plus => {
             line(p(12.0, 4.8), p(12.0, 19.2));
             line(p(4.8, 12.0), p(19.2, 12.0));
+        }
+        Icon::Search => {
+            circle(p(10.7, 10.7), 6.2);
+            line(p(15.4, 15.4), p(20.2, 20.2));
+        }
+        Icon::Monitor => {
+            rounded(3.0, 4.5, 21.0, 15.5, 2.0);
+            line(p(12.0, 15.5), p(12.0, 19.2));
+            line(p(8.0, 19.4), p(16.0, 19.4));
+        }
+        Icon::Sun => {
+            let center = p(12.0, 12.0);
+            circle(center, 4.0);
+            for index in 0..8 {
+                let angle = index as f32 * std::f32::consts::TAU / 8.0;
+                let (sin, cos) = angle.sin_cos();
+                let inner = center + egui::vec2(cos * 6.3 * k, sin * 6.3 * k);
+                let outer = center + egui::vec2(cos * 9.0 * k, sin * 9.0 * k);
+                painter.line_segment([inner, outer], stroke);
+            }
+        }
+        Icon::Moon => {
+            // Crescent: the visible part of a circle cut by an offset circle.
+            let center = p(12.0, 12.0);
+            let cut = p(16.5, 9.5);
+            let mut points = Vec::with_capacity(64);
+            for step in 0..=36 {
+                let angle = 0.635 + (4.0 / 36.0) * step as f32;
+                points.push(center + egui::vec2(angle.cos() * 8.0 * k, angle.sin() * 8.0 * k));
+            }
+            for step in 0..=24 {
+                let angle = 1.308 + (2.652 / 24.0) * step as f32;
+                points.push(cut + egui::vec2(angle.cos() * 7.5 * k, angle.sin() * 7.5 * k));
+            }
+            points.push(points[0]);
+            painter.add(egui::Shape::line(points, stroke));
+        }
+        Icon::Info => {
+            circle(p(12.0, 12.0), 8.8);
+            line(p(12.0, 11.0), p(12.0, 16.4));
+            painter.circle_filled(p(12.0, 7.8), (1.05 * k).max(0.8), color);
+        }
+        Icon::Heart => {
+            path(&[
+                p(12.0, 20.2),
+                p(10.7, 18.6),
+                p(7.0, 15.4),
+                p(4.8, 12.2),
+                p(3.6, 9.2),
+                p(5.4, 5.6),
+                p(8.7, 5.4),
+                p(10.6, 5.4),
+                p(11.6, 6.8),
+                p(12.0, 8.6),
+                p(12.4, 6.8),
+                p(13.4, 5.4),
+                p(15.3, 5.4),
+                p(18.6, 5.6),
+                p(20.4, 9.2),
+                p(19.2, 12.2),
+                p(17.0, 15.4),
+                p(13.3, 18.6),
+                p(12.0, 20.2),
+            ]);
         }
     }
 }

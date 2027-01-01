@@ -145,8 +145,8 @@ pub fn apply(ctx: &egui::Context, mode: ThemeMode, accent_setting: &str) -> bool
                 Color32::from_rgb(0x2a, 0x33, 0x40),
                 Color32::from_rgb(0x14, 0x19, 0x21),
                 Color32::from_rgb(0x26, 0x2e, 0x3b),
-                Color32::from_black_alpha(70),
-                Color32::from_black_alpha(110),
+                Color32::from_black_alpha(140),
+                Color32::from_black_alpha(190),
             )
         } else {
             (
@@ -260,19 +260,16 @@ pub fn card(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
     card_response(ui, add_contents);
 }
 
-/// Same as [`card`], and returns the response of the card container so a
-/// right-click menu can be attached to the whole card.
-pub fn card_response<R>(
-    ui: &mut egui::Ui,
-    add_contents: impl FnOnce(&mut egui::Ui) -> R,
-) -> egui::InnerResponse<R> {
-    let visuals = ui.visuals().clone();
-    let shadow = if visuals.dark_mode {
+/// Shadow of a card around its edges. The light theme uses a faint shadow;
+/// the dark theme needs a deeper and wider shadow to stand out from the dark
+/// background.
+pub(crate) fn card_shadow(dark: bool) -> Shadow {
+    if dark {
         Shadow {
-            offset: [0, 3],
-            blur: 14,
+            offset: [0, 6],
+            blur: 22,
             spread: 0,
-            color: Color32::from_black_alpha(60),
+            color: Color32::from_black_alpha(190),
         }
     } else {
         Shadow {
@@ -281,7 +278,17 @@ pub fn card_response<R>(
             spread: 0,
             color: Color32::from_black_alpha(14),
         }
-    };
+    }
+}
+
+/// Same as [`card`], and returns the response of the card container so a
+/// right-click menu can be attached to the whole card.
+pub fn card_response<R>(
+    ui: &mut egui::Ui,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> egui::InnerResponse<R> {
+    let visuals = ui.visuals().clone();
+    let shadow = card_shadow(visuals.dark_mode);
     egui::Frame::new()
         .fill(visuals.window_fill)
         .corner_radius(CARD_RADIUS)
@@ -578,6 +585,15 @@ mod tests {
         for pair in sorted.windows(2) {
             assert_ne!(pair[0], pair[1]);
         }
+    }
+
+    #[test]
+    fn dark_cards_cast_a_stronger_shadow() {
+        let light = card_shadow(false);
+        let dark = card_shadow(true);
+        assert_eq!(light.color.a(), 14);
+        assert!(dark.color.a() > light.color.a());
+        assert!(dark.blur > light.blur);
     }
 
     #[test]
