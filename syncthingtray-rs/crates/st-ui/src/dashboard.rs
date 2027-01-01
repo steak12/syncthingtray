@@ -257,7 +257,7 @@ pub fn header_ui(
                 ui.label(RichText::new(subtitle).size(13.0).color(muted));
             }
         });
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             // Avatar with the initials of this device: opens the device ID.
             if avatar_button(ui, snapshot, accent).clicked() {
@@ -507,11 +507,6 @@ pub(crate) fn overall_label(
     }
 }
 
-/// Title of a card, smaller than the page heading.
-fn section_title(ui: &mut egui::Ui, text: &str) {
-    ui.label(RichText::new(text).size(18.0).strong());
-}
-
 // ---------------------------------------------------------------------------
 // Overview page
 // ---------------------------------------------------------------------------
@@ -536,12 +531,12 @@ pub fn overview_ui(
         offline_card(ui, snapshot, accent, actions);
         if !snapshot.errors.is_empty() {
             ui.add_space(CARD_GAP);
-            errors_card(ui, &snapshot.errors, false, actions);
+            errors_card(ui, &snapshot.errors, false, accent, actions);
         }
         return;
     }
     if !snapshot.errors.is_empty() {
-        errors_card(ui, &snapshot.errors, true, actions);
+        errors_card(ui, &snapshot.errors, true, accent, actions);
         ui.add_space(CARD_GAP);
     }
     // Two columns when the window is wide enough, stacked otherwise.
@@ -657,9 +652,7 @@ fn status_card(
         for (index, dir) in snapshot.dirs.iter().enumerate() {
             overview_folder_row(ui, index, dir, snapshot, accent, actions, mgmt);
             if index + 1 < snapshot.dirs.len() {
-                ui.add_space(10.0);
-                ui.separator();
-                ui.add_space(10.0);
+                row_divider(ui);
             }
         }
         row_divider(ui);
@@ -1085,7 +1078,13 @@ fn action_tile(
     }
 }
 
-fn errors_card(ui: &mut egui::Ui, errors: &[SystemError], online: bool, actions: &mut Vec<Action>) {
+fn errors_card(
+    ui: &mut egui::Ui,
+    errors: &[SystemError],
+    online: bool,
+    accent: Color32,
+    actions: &mut Vec<Action>,
+) {
     let dark = ui.visuals().dark_mode;
     let muted = theme::muted_text(ui);
     theme::card(ui, |ui| {
@@ -1095,7 +1094,7 @@ fn errors_card(ui: &mut egui::Ui, errors: &[SystemError], online: bool, actions:
                 Icon::Alert,
                 theme::ERROR,
                 theme::ERROR.gamma_multiply(if dark { 0.24 } else { 0.12 }),
-                34.0,
+                36.0,
             );
             ui.add_space(2.0);
             ui.vertical(|ui| {
@@ -1112,10 +1111,7 @@ fn errors_card(ui: &mut egui::Ui, errors: &[SystemError], online: bool, actions:
                 );
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .add_enabled(online, egui::Button::new("Effacer les erreurs"))
-                    .clicked()
-                {
+                if theme::danger_button(ui, "Effacer les erreurs", accent, online).clicked() {
                     actions.push(Action::Session(Command::ClearErrors));
                 }
             });
@@ -1157,7 +1153,7 @@ fn overview_device_row(
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.horizontal_top(|ui| {
-                    icons::icon_tile(ui, Icon::Devices, fg, bg, 34.0);
+                    icons::icon_tile(ui, Icon::Devices, fg, bg, 36.0);
                     ui.add_space(2.0);
                     let text_width = (ui.available_width() - 4.0).max(100.0);
                     ui.vertical(|ui| {
@@ -1212,7 +1208,7 @@ fn devices_card(
 ) {
     let muted = theme::muted_text(ui);
     theme::card(ui, |ui| {
-        section_title(ui, "Appareils");
+        ui.label(RichText::new("Appareils").size(16.0).strong());
         ui.add_space(10.0);
         if snapshot.devs.is_empty() {
             ui.label(
@@ -1226,9 +1222,7 @@ fn devices_card(
         for (index, dev) in snapshot.devs.iter().take(shown).enumerate() {
             overview_device_row(ui, index, dev, snapshot, accent, actions, mgmt);
             if index + 1 < shown {
-                ui.add_space(8.0);
-                ui.separator();
-                ui.add_space(8.0);
+                row_divider(ui);
             }
         }
         row_divider(ui);
@@ -1262,7 +1256,7 @@ fn recent_changes_card(
     let dark = ui.visuals().dark_mode;
     let muted = theme::muted_text(ui);
     theme::card(ui, |ui| {
-        section_title(ui, "Changements récents");
+        ui.label(RichText::new("Changements récents").size(16.0).strong());
         ui.add_space(10.0);
         let mut changes: Vec<(&str, &FileChange)> = snapshot
             .dirs
@@ -1291,7 +1285,7 @@ fn recent_changes_card(
                 let (fg, bg) = tone.colors(accent, dark);
                 ui.push_id(("recent_change", index, &change.path), |ui| {
                     ui.horizontal_top(|ui| {
-                        icons::icon_tile(ui, Icon::File, fg, bg, 32.0);
+                        icons::icon_tile(ui, Icon::File, fg, bg, 36.0);
                         ui.add_space(2.0);
                         let text_width = (ui.available_width() - 4.0).max(100.0);
                         ui.vertical(|ui| {
@@ -1322,9 +1316,7 @@ fn recent_changes_card(
                     });
                 });
                 if index + 1 < shown {
-                    ui.add_space(8.0);
-                    ui.separator();
-                    ui.add_space(8.0);
+                    row_divider(ui);
                 }
             }
         }
@@ -1541,7 +1533,7 @@ fn placeholder_card(
                 icon,
                 accent,
                 accent.gamma_multiply(if dark { 0.24 } else { 0.13 }),
-                38.0,
+                36.0,
             );
             ui.add_space(2.0);
             ui.vertical(|ui| {
@@ -1910,7 +1902,7 @@ fn device_list_row(
                             Icon::Devices,
                             accent,
                             accent.gamma_multiply(if dark { 0.24 } else { 0.13 }),
-                            38.0,
+                            36.0,
                         );
                         ui.add_space(4.0);
                     } else {
@@ -2107,8 +2099,8 @@ fn editor_modal(
 ) -> (f32, f32) {
     let style = ctx.global_style();
     let frame = egui::Frame::popup(&style)
-        .inner_margin(egui::Margin::same(22))
-        .corner_radius(theme::BUTTON_RADIUS)
+        .inner_margin(egui::Margin::same(20))
+        .corner_radius(theme::CARD_RADIUS)
         .stroke(egui::Stroke::new(1.0, style.visuals.window_stroke.color));
     let screen = ctx.content_rect();
     let width = (screen.width() - 120.0).clamp(360.0, 820.0);
@@ -2128,7 +2120,6 @@ fn editor_modal(
             if fill {
                 // Tighter spacing keeps the form short and easy to read.
                 ui.spacing_mut().item_spacing.y = 5.0;
-                ui.spacing_mut().button_padding = egui::vec2(8.0, 3.0);
             }
             egui::ScrollArea::vertical()
                 .auto_shrink([false, !fill])
@@ -2273,13 +2264,14 @@ fn folder_editor_ui(
     let mut delete = false;
     let mut path_changed = false;
     editor_modal(ctx, "folder_editor", accent, true, |ui| {
-        section_title(
-            ui,
-            if editing {
+        ui.label(
+            RichText::new(if editing {
                 "Modifier le dossier"
             } else {
                 "Nouveau dossier"
-            },
+            })
+            .size(16.0)
+            .strong(),
         );
         ui.add_space(2.0);
         ui.label(
@@ -2380,21 +2372,19 @@ fn folder_editor_ui(
             );
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
-                let create_button = egui::Button::new(
-                    RichText::new("Créer et enregistrer")
-                        .color(Color32::WHITE)
-                        .strong(),
+                if theme::pill_button_sized(
+                    ui,
+                    "Créer et enregistrer",
+                    theme::PillKind::Primary,
+                    accent,
+                    !editor.saving,
+                    170.0,
                 )
-                .fill(accent)
-                .corner_radius(theme::BUTTON_RADIUS)
-                .min_size(egui::vec2(170.0, 34.0));
-                if ui.add_enabled(!editor.saving, create_button).clicked() {
+                .clicked()
+                {
                     confirm_create = true;
                 }
-                if ui
-                    .add_enabled(!editor.saving, egui::Button::new("Annuler"))
-                    .clicked()
-                {
+                if theme::soft_button(ui, "Annuler", accent, !editor.saving).clicked() {
                     cancel_create = true;
                 }
             });
@@ -2408,44 +2398,35 @@ fn folder_editor_ui(
             );
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
-                if ui
-                    .add_enabled(
-                        !editor.saving,
-                        egui::Button::new("Supprimer définitivement"),
-                    )
+                if theme::danger_button(ui, "Supprimer définitivement", accent, !editor.saving)
                     .clicked()
                 {
                     delete = true;
                 }
-                if ui.button("Annuler la suppression").clicked() {
+                if theme::soft_button(ui, "Annuler la suppression", accent, true).clicked() {
                     cancel_delete = true;
                 }
             });
         } else {
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
-                let save_button =
-                    egui::Button::new(RichText::new("Enregistrer").color(Color32::WHITE).strong())
-                        .fill(accent)
-                        .corner_radius(theme::BUTTON_RADIUS)
-                        .min_size(egui::vec2(120.0, 34.0));
-                if ui.add_enabled(!editor.saving, save_button).clicked() {
+                if theme::pill_button_sized(
+                    ui,
+                    "Enregistrer",
+                    theme::PillKind::Primary,
+                    accent,
+                    !editor.saving,
+                    120.0,
+                )
+                .clicked()
+                {
                     save = true;
                 }
-                if ui
-                    .add_enabled(!editor.saving, egui::Button::new("Annuler"))
-                    .clicked()
-                {
+                if theme::soft_button(ui, "Annuler", accent, !editor.saving).clicked() {
                     close = true;
                 }
                 if editing
-                    && ui
-                        .add_enabled(
-                            !editor.saving,
-                            egui::Button::new(
-                                RichText::new("Supprimer le dossier").color(theme::ERROR),
-                            ),
-                        )
+                    && theme::danger_button(ui, "Supprimer le dossier", accent, !editor.saving)
                         .clicked()
                 {
                     confirm_delete = true;
@@ -2558,13 +2539,14 @@ fn device_editor_ui(
     let mut cancel_delete = false;
     let mut delete = false;
     editor_modal(ctx, "device_editor", accent, true, |ui| {
-        section_title(
-            ui,
-            if editing {
+        ui.label(
+            RichText::new(if editing {
                 "Modifier l'appareil"
             } else {
                 "Nouvel appareil"
-            },
+            })
+            .size(16.0)
+            .strong(),
         );
         ui.add_space(2.0);
         ui.label(
@@ -2630,44 +2612,35 @@ fn device_editor_ui(
             );
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
-                if ui
-                    .add_enabled(
-                        !editor.saving,
-                        egui::Button::new("Supprimer définitivement"),
-                    )
+                if theme::danger_button(ui, "Supprimer définitivement", accent, !editor.saving)
                     .clicked()
                 {
                     delete = true;
                 }
-                if ui.button("Annuler la suppression").clicked() {
+                if theme::soft_button(ui, "Annuler la suppression", accent, true).clicked() {
                     cancel_delete = true;
                 }
             });
         } else {
-            ui.add_space(10.0);
+            ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
-                let save_button =
-                    egui::Button::new(RichText::new("Enregistrer").color(Color32::WHITE).strong())
-                        .fill(accent)
-                        .corner_radius(theme::BUTTON_RADIUS)
-                        .min_size(egui::vec2(120.0, 34.0));
-                if ui.add_enabled(!editor.saving, save_button).clicked() {
+                if theme::pill_button_sized(
+                    ui,
+                    "Enregistrer",
+                    theme::PillKind::Primary,
+                    accent,
+                    !editor.saving,
+                    120.0,
+                )
+                .clicked()
+                {
                     save = true;
                 }
-                if ui
-                    .add_enabled(!editor.saving, egui::Button::new("Annuler"))
-                    .clicked()
-                {
+                if theme::soft_button(ui, "Annuler", accent, !editor.saving).clicked() {
                     close = true;
                 }
                 if editing
-                    && ui
-                        .add_enabled(
-                            !editor.saving,
-                            egui::Button::new(
-                                RichText::new("Supprimer l'appareil").color(theme::ERROR),
-                            ),
-                        )
+                    && theme::danger_button(ui, "Supprimer l'appareil", accent, !editor.saving)
                         .clicked()
                 {
                     confirm_delete = true;
@@ -2741,7 +2714,7 @@ fn device_id_ui(
     let mut close = false;
     let mut copy = false;
     editor_modal(ctx, "device_id", accent, false, |ui| {
-        section_title(ui, &title);
+        ui.label(RichText::new(&title).size(16.0).strong());
         ui.add_space(8.0);
         if id.is_empty() {
             ui.label(
@@ -2761,15 +2734,16 @@ fn device_id_ui(
                 qr_code_ui(ui, &id);
                 ui.add_space(14.0);
                 ui.vertical(|ui| {
-                    let copy_button = egui::Button::new(
-                        RichText::new("Copier l'identifiant")
-                            .color(Color32::WHITE)
-                            .strong(),
+                    if theme::pill_button_sized(
+                        ui,
+                        "Copier l'identifiant",
+                        theme::PillKind::Primary,
+                        accent,
+                        true,
+                        200.0,
                     )
-                    .fill(accent)
-                    .corner_radius(theme::BUTTON_RADIUS)
-                    .min_size(egui::vec2(200.0, 34.0));
-                    if ui.add(copy_button).clicked() {
+                    .clicked()
+                    {
                         copy = true;
                     }
                     if copied {
@@ -2788,7 +2762,7 @@ fn device_id_ui(
         }
         ui.add_space(12.0);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.button("Fermer").clicked() {
+            if theme::soft_button(ui, "Fermer", accent, true).clicked() {
                 close = true;
             }
         });
@@ -2882,7 +2856,7 @@ fn downloads_card(ui: &mut egui::Ui, snapshot: &SessionSnapshot, accent: Color32
                 Icon::Download,
                 theme::WARNING,
                 theme::WARNING.gamma_multiply(if dark { 0.24 } else { 0.13 }),
-                34.0,
+                36.0,
             );
             ui.add_space(2.0);
             ui.vertical(|ui| {
@@ -2935,9 +2909,7 @@ fn downloads_card(ui: &mut egui::Ui, snapshot: &SessionSnapshot, accent: Color32
             ui.add_space(4.0);
             progress_bar(ui, fraction, accent);
             if index + 1 < shown {
-                ui.add_space(8.0);
-                ui.separator();
-                ui.add_space(8.0);
+                row_divider(ui);
             }
         }
     });
@@ -2969,7 +2941,7 @@ pub fn journal_ui(
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
-                section_title(ui, "Messages récents");
+                ui.label(RichText::new("Messages récents").size(16.0).strong());
                 let summary = if log.is_empty() {
                     "Journal".to_string()
                 } else {
@@ -3040,9 +3012,7 @@ pub fn journal_ui(
                 copy_item(ui, "Copier la ligne", &line);
             });
             if index + 1 < shown {
-                ui.add_space(8.0);
-                ui.separator();
-                ui.add_space(8.0);
+                row_divider(ui);
             }
         }
     });

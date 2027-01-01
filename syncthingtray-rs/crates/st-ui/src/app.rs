@@ -1354,7 +1354,7 @@ impl StApp {
                     Icon::Heart,
                     theme::accent_text(theme::SECONDARY, dark),
                     theme::SECONDARY.gamma_multiply(if dark { 0.24 } else { 0.13 }),
-                    38.0,
+                    36.0,
                 );
                 ui.add_space(4.0);
                 ui.vertical(|ui| {
@@ -1567,7 +1567,9 @@ fn secret_input(
                 .desired_width(width),
         );
         let label = if *show { "Masquer" } else { "Afficher" };
-        if theme::pill_button(ui, label, theme::PillKind::Soft, accent, true).clicked() {
+        if theme::pill_button_sized(ui, label, theme::PillKind::Soft, accent, true, button_width)
+            .clicked()
+        {
             toggle = true;
         }
         response = Some(edit);
@@ -1917,13 +1919,50 @@ fn test_ui(ui: &mut egui::Ui, test: &TestState) {
                 ui.label("Test de la connexion…");
             });
         }
-        TestState::Ok(message) => {
-            ui.label(RichText::new(message).color(theme::SECONDARY));
-        }
-        TestState::Failed(message) => {
-            ui.label(RichText::new(message).color(theme::ERROR));
-        }
+        TestState::Ok(message) => test_banner(ui, message, true),
+        TestState::Failed(message) => test_banner(ui, message, false),
     }
+}
+
+/// Result of the connection test: soft colored banner with a state icon
+/// (check or alert) and readable 13 px text in the normal text color.
+fn test_banner(ui: &mut egui::Ui, text: &str, ok: bool) {
+    let dark = ui.visuals().dark_mode;
+    let (color, icon, fg) = if ok {
+        (
+            theme::SECONDARY,
+            Icon::Check,
+            theme::accent_text(theme::SECONDARY, dark),
+        )
+    } else {
+        (
+            theme::ERROR,
+            Icon::Alert,
+            if dark {
+                theme::mix(theme::ERROR, Color32::WHITE, 0.30)
+            } else {
+                theme::ERROR
+            },
+        )
+    };
+    egui::Frame::new()
+        .fill(color.gamma_multiply(if dark { 0.24 } else { 0.10 }))
+        .corner_radius(egui::CornerRadius::same(10))
+        .inner_margin(egui::Margin::symmetric(12, 9))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal(|ui| {
+                icons::icon(ui, icon, 16.0, fg);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(text)
+                            .size(13.0)
+                            .color(ui.visuals().text_color()),
+                    )
+                    .wrap(),
+                );
+            });
+        });
 }
 
 /// Cards of the "Syncthing intégré" and "Démarrage" parts. Returns whether
@@ -2234,7 +2273,19 @@ mod tests {
         size: egui::Vec2,
         events: Vec<egui::Event>,
     ) -> (Vec<Action>, egui::Rect) {
+        draw_frame_at_scale(app, size, events, 1.0)
+    }
+
+    /// Same as [`draw_frame_at`] with a display scale factor (`1.0` = 100 %,
+    /// `1.5` = 150 %): layout and painted shapes stay in logical points.
+    fn draw_frame_at_scale(
+        app: &mut StApp,
+        size: egui::Vec2,
+        events: Vec<egui::Event>,
+        pixels_per_point: f32,
+    ) -> (Vec<Action>, egui::Rect) {
         let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(pixels_per_point);
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
             events,
@@ -2250,6 +2301,11 @@ mod tests {
         });
         // Headless: no renderer consumes the texture updates.
         output.textures_delta.clear();
+        assert!(
+            (ctx.pixels_per_point() - pixels_per_point).abs() < 0.001,
+            "scale factor was not applied: {} != {pixels_per_point}",
+            ctx.pixels_per_point()
+        );
         // Area painted by widgets. Full-height panel backgrounds are skipped:
         // egui draws the central panel a few pixels wider when a scroll bar is
         // visible. Card shadows are included, so they count as content.
@@ -2652,6 +2708,333 @@ mod tests {
         );
         assert!(*content > 0.0);
         app.management.editor_done();
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn overview_fits_at_100_and_150_percent_scale() {
+        let dir = temp_dir("scale");
+        let mut app = StApp::new(dir.join("settings.toml"), dir.join("st-desktop"));
+        app.detect_and_continue();
+        app.draft.connection.url = "http://localhost:8384".to_string();
+        app.draft.connection.api_key = "cle".to_string();
+        app.finish_wizard();
+        draw_frame(&mut app);
+        app.handle(Message::Session(SessionUpdate::Snapshot(Box::new(
+            sample_snapshot(),
+        ))));
+        app.page = Page::Overview;
+
+        for scale in [1.0_f32, 1.5] {
+            for theme_mode in [ThemeMode::Light, ThemeMode::Dark] {
+                app.settings.theme = theme_mode;
+                app.settings_draft.theme = theme_mode;
+                for (width, height) in [(760.0, 520.0), (1040.0, 720.0)] {
+                    // Two frames: the first one measures the content.
+                    draw_frame_at_scale(&mut app, egui::vec2(width, height), Vec::new(), scale);
+                    let (_, used) =
+                        draw_frame_at_scale(&mut app, egui::vec2(width, height), Vec::new(), scale);
+                    assert!(
+                        used.min.x >= -0.5,
+                        "overview {theme_mode:?} at {width}x{height} scale {scale} starts left of the window: {used:?}"
+                    );
+                    assert!(
+                        used.max.x <= width + 0.5,
+                        "overview {theme_mode:?} at {width}x{height} scale {scale} is wider than the window: {used:?}"
+                    );
+                }
+            }
+        }
+        app.settings.theme = ThemeMode::Light;
+        app.settings_draft.theme = ThemeMode::Light;
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn folders_and_modals_fit_at_100_and_150_percent_scale() {
+        let dir = temp_dir("scale_folders");
+        let mut app = StApp::new(dir.join("settings.toml"), dir.join("st-desktop"));
+        app.detect_and_continue();
+        app.draft.connection.url = "http://localhost:8384".to_string();
+        app.draft.connection.api_key = "cle".to_string();
+        app.finish_wizard();
+        draw_frame(&mut app);
+        let snapshot = sample_snapshot();
+        app.handle(Message::Session(SessionUpdate::Snapshot(Box::new(
+            snapshot.clone(),
+        ))));
+        app.page = Page::Folders;
+
+        type Setup = fn(&mut StApp, &SessionSnapshot);
+        let setups: [(&str, &str, Setup); 7] = [
+            ("new folder", "folder_editor", |app, _| {
+                app.management.new_folder();
+            }),
+            ("edit folder", "folder_editor", |app, snapshot| {
+                app.management.edit_folder(&snapshot.dirs[0], false);
+            }),
+            ("delete folder", "folder_editor", |app, snapshot| {
+                app.management.edit_folder(&snapshot.dirs[0], true);
+            }),
+            ("new device", "device_editor", |app, _| {
+                app.management.new_device();
+            }),
+            ("edit device", "device_editor", |app, snapshot| {
+                app.management
+                    .edit_device(&snapshot.devs[1], &snapshot.dirs, false);
+            }),
+            ("delete device", "device_editor", |app, snapshot| {
+                app.management
+                    .edit_device(&snapshot.devs[1], &snapshot.dirs, true);
+            }),
+            ("device id", "device_id", |app, _| {
+                app.management.show_device_id = true;
+                app.management.device_id_copied = false;
+            }),
+        ];
+
+        for scale in [1.0_f32, 1.5] {
+            for theme_mode in [ThemeMode::Light, ThemeMode::Dark] {
+                app.settings.theme = theme_mode;
+                app.settings_draft.theme = theme_mode;
+                for (width, height) in [(760.0, 520.0), (1040.0, 720.0)] {
+                    // The folders page itself.
+                    app.page = Page::Folders;
+                    draw_frame_at_scale(&mut app, egui::vec2(width, height), Vec::new(), scale);
+                    let (_, used) =
+                        draw_frame_at_scale(&mut app, egui::vec2(width, height), Vec::new(), scale);
+                    assert!(
+                        used.min.x >= -0.5,
+                        "folders {theme_mode:?} at {width}x{height} scale {scale} starts left of the window: {used:?}"
+                    );
+                    assert!(
+                        used.max.x <= width + 0.5,
+                        "folders {theme_mode:?} at {width}x{height} scale {scale} is wider than the window: {used:?}"
+                    );
+                    // Each modal window opened over the folders page.
+                    for (label, modal_id, setup) in setups {
+                        setup(&mut app, &snapshot);
+                        dashboard::clear_modal_sizes();
+                        draw_frame_at_scale(&mut app, egui::vec2(width, height), Vec::new(), scale);
+                        let (_, used) = draw_frame_at_scale(
+                            &mut app,
+                            egui::vec2(width, height),
+                            Vec::new(),
+                            scale,
+                        );
+                        let sizes = dashboard::modal_sizes();
+                        assert!(
+                            sizes.iter().any(|(kind, _, _)| kind == modal_id),
+                            "{label} not drawn at {width}x{height} scale {scale}: {sizes:?}"
+                        );
+                        assert!(
+                            used.min.x >= -0.5,
+                            "{label} {theme_mode:?} at {width}x{height} scale {scale} starts left of the window: {used:?}"
+                        );
+                        assert!(
+                            used.max.x <= width + 0.5,
+                            "{label} {theme_mode:?} at {width}x{height} scale {scale} is wider than the window: {used:?}"
+                        );
+                        app.management.editor_done();
+                        app.management.show_device_id = false;
+                    }
+                }
+            }
+        }
+        app.settings.theme = ThemeMode::Light;
+        app.settings_draft.theme = ThemeMode::Light;
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn devices_and_modals_fit_at_100_and_150_percent_scale() {
+        let dir = temp_dir("scale_devices");
+        let mut app = StApp::new(dir.join("settings.toml"), dir.join("st-desktop"));
+        app.detect_and_continue();
+        app.draft.connection.url = "http://localhost:8384".to_string();
+        app.draft.connection.api_key = "cle".to_string();
+        app.finish_wizard();
+        draw_frame(&mut app);
+        let snapshot = sample_snapshot();
+        app.handle(Message::Session(SessionUpdate::Snapshot(Box::new(
+            snapshot.clone(),
+        ))));
+        app.page = Page::Devices;
+
+        type Setup = fn(&mut StApp, &SessionSnapshot);
+        let setups: [(&str, &str, Setup); 4] = [
+            ("new device", "device_editor", |app, _| {
+                app.management.new_device();
+            }),
+            ("edit device", "device_editor", |app, snapshot| {
+                app.management
+                    .edit_device(&snapshot.devs[1], &snapshot.dirs, false);
+            }),
+            ("delete device", "device_editor", |app, snapshot| {
+                app.management
+                    .edit_device(&snapshot.devs[1], &snapshot.dirs, true);
+            }),
+            ("device id", "device_id", |app, _| {
+                app.management.show_device_id = true;
+                app.management.device_id_copied = false;
+            }),
+        ];
+
+        for scale in [1.0_f32, 1.5] {
+            for theme_mode in [ThemeMode::Light, ThemeMode::Dark] {
+                app.settings.theme = theme_mode;
+                app.settings_draft.theme = theme_mode;
+                for (width, height) in [(760.0, 520.0), (1040.0, 720.0)] {
+                    // The devices page itself.
+                    app.page = Page::Devices;
+                    draw_frame_at_scale(&mut app, egui::vec2(width, height), Vec::new(), scale);
+                    let (_, used) =
+                        draw_frame_at_scale(&mut app, egui::vec2(width, height), Vec::new(), scale);
+                    assert!(
+                        used.min.x >= -0.5,
+                        "devices {theme_mode:?} at {width}x{height} scale {scale} starts left of the window: {used:?}"
+                    );
+                    assert!(
+                        used.max.x <= width + 0.5,
+                        "devices {theme_mode:?} at {width}x{height} scale {scale} is wider than the window: {used:?}"
+                    );
+                    // Each modal window opened over the devices page.
+                    for (label, modal_id, setup) in setups {
+                        setup(&mut app, &snapshot);
+                        dashboard::clear_modal_sizes();
+                        draw_frame_at_scale(&mut app, egui::vec2(width, height), Vec::new(), scale);
+                        let (_, used) = draw_frame_at_scale(
+                            &mut app,
+                            egui::vec2(width, height),
+                            Vec::new(),
+                            scale,
+                        );
+                        let sizes = dashboard::modal_sizes();
+                        assert!(
+                            sizes.iter().any(|(kind, _, _)| kind == modal_id),
+                            "{label} not drawn at {width}x{height} scale {scale}: {sizes:?}"
+                        );
+                        assert!(
+                            used.min.x >= -0.5,
+                            "{label} {theme_mode:?} at {width}x{height} scale {scale} starts left of the window: {used:?}"
+                        );
+                        assert!(
+                            used.max.x <= width + 0.5,
+                            "{label} {theme_mode:?} at {width}x{height} scale {scale} is wider than the window: {used:?}"
+                        );
+                        app.management.editor_done();
+                        app.management.show_device_id = false;
+                    }
+                }
+            }
+        }
+        app.settings.theme = ThemeMode::Light;
+        app.settings_draft.theme = ThemeMode::Light;
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn journal_fits_at_100_and_150_percent_scale() {
+        let dir = temp_dir("scale_journal");
+        let mut app = StApp::new(dir.join("settings.toml"), dir.join("st-desktop"));
+        app.detect_and_continue();
+        app.draft.connection.url = "http://localhost:8384".to_string();
+        app.draft.connection.api_key = "cle".to_string();
+        app.finish_wizard();
+        draw_frame(&mut app);
+        app.handle(Message::Session(SessionUpdate::Snapshot(Box::new(
+            sample_snapshot(),
+        ))));
+        app.handle(Message::Session(SessionUpdate::Log(vec![
+            LogEntry {
+                when: "2026-01-01T10:00:00Z".to_string(),
+                message: "prêt".to_string(),
+                level: 1,
+                logger_name: "main".to_string(),
+            },
+            LogEntry {
+                when: "2026-01-01T10:01:00Z".to_string(),
+                message:
+                    "Impossible de joindre le relais distant, nouvelle tentative dans 30 secondes."
+                        .to_string(),
+                level: 3,
+                logger_name: "relay".to_string(),
+            },
+        ])));
+        app.page = Page::Journal;
+
+        for scale in [1.0_f32, 1.5] {
+            for theme_mode in [ThemeMode::Light, ThemeMode::Dark] {
+                app.settings.theme = theme_mode;
+                app.settings_draft.theme = theme_mode;
+                for (width, height) in [(760.0, 520.0), (1040.0, 720.0)] {
+                    // Two frames: the first one measures the content.
+                    draw_frame_at_scale(&mut app, egui::vec2(width, height), Vec::new(), scale);
+                    let (_, used) =
+                        draw_frame_at_scale(&mut app, egui::vec2(width, height), Vec::new(), scale);
+                    assert!(
+                        used.min.x >= -0.5,
+                        "journal {theme_mode:?} at {width}x{height} scale {scale} starts left of the window: {used:?}"
+                    );
+                    assert!(
+                        used.max.x <= width + 0.5,
+                        "journal {theme_mode:?} at {width}x{height} scale {scale} is wider than the window: {used:?}"
+                    );
+                }
+            }
+        }
+        app.settings.theme = ThemeMode::Light;
+        app.settings_draft.theme = ThemeMode::Light;
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn settings_fits_at_100_and_150_percent_scale() {
+        let dir = temp_dir("scale_settings");
+        let mut app = StApp::new(dir.join("settings.toml"), dir.join("st-desktop"));
+        app.detect_and_continue();
+        app.draft.connection.url = "http://localhost:8384".to_string();
+        app.draft.connection.api_key = "cle".to_string();
+        app.finish_wizard();
+        draw_frame(&mut app);
+        app.handle(Message::Session(SessionUpdate::Snapshot(Box::new(
+            sample_snapshot(),
+        ))));
+        // Open every conditional row of the settings and a test message so
+        // the tallest layout is measured too.
+        app.open_settings();
+        app.settings_draft.connection.launch_syncthing = true;
+        app.settings_draft.connection.auth_enabled = true;
+        app.notice = Some(("Réglages enregistrés.".to_string(), true));
+        app.test = TestState::Failed("Connexion refusée : clé API invalide.".to_string());
+
+        for scale in [1.0_f32, 1.5] {
+            for theme_mode in [ThemeMode::Light, ThemeMode::Dark] {
+                app.settings.theme = theme_mode;
+                app.settings_draft.theme = theme_mode;
+                for (width, height) in [(760.0, 520.0), (1040.0, 720.0)] {
+                    // Two frames: the first one measures the content.
+                    draw_frame_at_scale(&mut app, egui::vec2(width, height), Vec::new(), scale);
+                    let (_, used) =
+                        draw_frame_at_scale(&mut app, egui::vec2(width, height), Vec::new(), scale);
+                    assert!(
+                        used.min.x >= -0.5,
+                        "settings {theme_mode:?} at {width}x{height} scale {scale} starts left of the window: {used:?}"
+                    );
+                    assert!(
+                        used.max.x <= width + 0.5,
+                        "settings {theme_mode:?} at {width}x{height} scale {scale} is wider than the window: {used:?}"
+                    );
+                }
+            }
+        }
+        app.settings.theme = ThemeMode::Light;
+        app.settings_draft.theme = ThemeMode::Light;
 
         let _ = std::fs::remove_dir_all(&dir);
     }
