@@ -41,6 +41,8 @@ pub struct ConnectionSettings {
     pub password: String,
     /// True when the built-in launcher starts Syncthing with the application.
     pub launch_syncthing: bool,
+    /// True when the built-in Syncthing is stopped when the application closes.
+    pub stop_syncthing_on_exit: bool,
     /// Path of the Syncthing binary; empty means auto-detection.
     pub syncthing_binary: String,
     /// Extra command line arguments for Syncthing.
@@ -72,6 +74,7 @@ impl Default for ConnectionSettings {
             username: String::new(),
             password: String::new(),
             launch_syncthing: false,
+            stop_syncthing_on_exit: false,
             syncthing_binary: String::new(),
             syncthing_args: String::new(),
             syncthing_home: String::new(),

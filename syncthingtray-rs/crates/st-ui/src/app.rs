@@ -37,13 +37,6 @@ pub enum Action {
     OpenFolder(String),
     /// Open the Syncthing web interface in the browser.
     OpenWebGui(String),
-    /// Open the Syncthing web interface with the user name and password of
-    /// the settings. The shell logs the browser in through a local proxy.
-    OpenWebGuiAuth {
-        url: String,
-        username: String,
-        password: String,
-    },
     /// Ask the shell to retry: start the built-in Syncthing if needed, then
     /// reconnect. Replaced by [`Action::RetryConnection`] before it leaves
     /// [`StApp::ui`].
@@ -51,9 +44,9 @@ pub enum Action {
     /// Start the built-in Syncthing (when enabled and not running), then
     /// restart the background session.
     RetryConnection(ConnectionSettings),
-    /// Stop Syncthing: the built-in child process and any instance that
-    /// answers on this connection.
-    StopSyncthing(ConnectionSettings),
+    /// Restart Syncthing: stop the built-in child process, wait a short
+    /// delay, then start it again with these settings.
+    RestartSyncthing(ConnectionSettings),
     /// Open a file dialog to pick the Syncthing binary.
     PickBinary,
 }
@@ -63,7 +56,7 @@ pub enum Action {
 pub enum Message {
     ConnectionTested(Result<ConnectionInfo, String>),
     LauncherStarted(Result<(), String>),
-    LauncherStopped(Result<(), String>),
+    LauncherRestarted(Result<(), String>),
     /// True when the built-in Syncthing child process is running.
     LauncherState(bool),
     /// Answer of [`Action::PickBinary`]: chosen path, or `None` when cancelled.
@@ -146,7 +139,7 @@ enum DoneAction {
     Test,
     FindBinary,
     Start,
-    Stop,
+    Restart,
 }
 
 /// How long the green check stays on a button after the action succeeded.
@@ -272,16 +265,22 @@ impl StApp {
                     ));
                 }
             },
-            Message::LauncherStopped(result) => match result {
+            Message::LauncherRestarted(result) => match result {
                 Ok(()) => {
-                    self.launcher_running = false;
-                    self.done = Some((DoneAction::Stop, Instant::now()));
-                    self.launcher_message =
-                        Some(("Syncthing est arrêté.".to_string(), true));
+                    self.launcher_running = true;
+                    self.done = Some((DoneAction::Restart, Instant::now()));
+                    self.launcher_message = Some((
+                        "Syncthing est redémarré. Patiente un instant, puis réessaie la connexion."
+                            .to_string(),
+                        true,
+                    ));
                 }
                 Err(message) => {
-                    self.launcher_message =
-                        Some((format!("Impossible d'arrêter Syncthing : {message}"), false));
+                    self.launcher_running = false;
+                    self.launcher_message = Some((
+                        format!("Impossible de redémarrer Syncthing : {message}"),
+                        false,
+                    ));
                 }
             },
             Message::LauncherState(running) => self.launcher_running = running,
@@ -414,7 +413,6 @@ impl StApp {
             .into_iter()
             .map(|action| match action {
                 Action::Retry => Action::RetryConnection(self.settings.connection.clone()),
-                Action::OpenWebGui(url) => self.web_gui_action(url),
                 other => other,
             })
             .collect()
@@ -425,20 +423,9 @@ impl StApp {
         matches!(self.done, Some((done, at)) if done == kind && at.elapsed() < DONE_SHOW)
     }
 
-    /// Action that opens the Syncthing web interface. With authentication
-    /// enabled, the user name and password go with the action so the shell
-    /// can log the browser in. Browsers no longer accept `user:pass@host`.
-    fn web_gui_action(&self, url: String) -> Action {
-        let connection = &self.settings.connection;
-        if connection.auth_enabled && !connection.username.trim().is_empty() {
-            Action::OpenWebGuiAuth {
-                url,
-                username: connection.username.trim().to_string(),
-                password: connection.password.clone(),
-            }
-        } else {
-            Action::OpenWebGui(url)
-        }
+    /// True when the built-in Syncthing must stop when the app closes.
+    pub fn stop_syncthing_on_exit(&self) -> bool {
+        self.settings.connection.stop_syncthing_on_exit
     }
 
     /// Toast at the bottom right of the window. It fades out by itself.
@@ -1015,7 +1002,7 @@ impl StApp {
             }
             SettingsTab::Launcher => {
                 setting_caption(ui, "Syncthing intégré");
-                let (start, stop, find) = self.launcher_settings_ui(ui);
+                let (start, restart, find) = self.launcher_settings_ui(ui);
                 if find {
                     match launcher::find_binary() {
                         Some(binary) => {
@@ -1036,9 +1023,9 @@ impl StApp {
                         Err(message) => self.launcher_message = Some((message, false)),
                     }
                 }
-                if stop {
+                if restart {
                     self.launcher_message = None;
-                    actions.push(Action::StopSyncthing(self.settings.connection.clone()));
+                    actions.push(Action::RestartSyncthing(self.settings.connection.clone()));
                 }
             }
             SettingsTab::Startup => {
@@ -1238,17 +1225,18 @@ impl StApp {
     }
 
     /// "Syncthing intégré" section: launch switch, its fields and the two
-    /// actions (find the binary with the folder icon, start or stop Syncthing).
-    /// Returns `(start, stop, find)`.
+    /// actions (find the binary with the folder icon, start or restart
+    /// Syncthing).
+    /// Returns `(start, restart, find)`.
     fn launcher_settings_ui(&mut self, ui: &mut egui::Ui) -> (bool, bool, bool) {
         let accent = theme::accent_color(&self.settings_draft.accent, ui.visuals().dark_mode);
         let running = self.launcher_running;
-        let done_done = self.just_done(DoneAction::Start) || self.just_done(DoneAction::Stop);
+        let done_done = self.just_done(DoneAction::Start) || self.just_done(DoneAction::Restart);
         let find_done = self.just_done(DoneAction::FindBinary);
         let message = self.launcher_message.clone();
         let connection = &mut self.settings_draft.connection;
         let mut start = false;
-        let mut stop = false;
+        let mut restart = false;
         let mut find = false;
         theme::card(ui, |ui| {
             let gap = 28.0;
@@ -1322,12 +1310,12 @@ impl StApp {
                         ui,
                         "setting_start",
                         "Démarrage immédiat",
-                        "Démarre ou arrête Syncthing avec les réglages ci-dessus.",
+                        "Démarre Syncthing, ou le redémarre s'il tourne déjà, avec les réglages ci-dessus.",
                         |ui| {
                             ui.horizontal_wrapped(|ui| {
                                 ui.spacing_mut().item_spacing.x = 10.0;
                                 let label = if running {
-                                    "Arrêter"
+                                    "Redémarrer"
                                 } else {
                                     "Démarrer maintenant"
                                 };
@@ -1341,7 +1329,7 @@ impl StApp {
                                 .clicked()
                                 {
                                     if running {
-                                        stop = true;
+                                        restart = true;
                                     } else {
                                         start = true;
                                     }
@@ -1363,10 +1351,25 @@ impl StApp {
                             });
                         },
                     );
+                    setting_divider(ui);
+                    setting_row_control(
+                        ui,
+                        "setting_stop_on_exit",
+                        "Arrêter à la fermeture",
+                        "Arrête Syncthing quand tu fermes Syncthing Tray.",
+                        |ui| {
+                            theme::toggle(
+                                ui,
+                                &mut connection.stop_syncthing_on_exit,
+                                accent,
+                                true,
+                            )
+                        },
+                    );
                 });
             });
         });
-        (start, stop, find)
+        (start, restart, find)
     }
 
     fn startup_settings_ui(&mut self, ui: &mut egui::Ui) {
@@ -2782,38 +2785,6 @@ mod tests {
     }
 
     #[test]
-    fn open_web_gui_passes_the_credentials_when_auth_is_enabled() {
-        let dir = temp_dir("webgui");
-        let mut app = StApp::new(dir.join("settings.toml"), dir.join("st-desktop"));
-        app.settings.connection.url = "http://localhost:8384".to_string();
-        match app.web_gui_action("http://localhost:8384".to_string()) {
-            Action::OpenWebGui(url) => assert_eq!(url, "http://localhost:8384"),
-            other => panic!("unexpected action: {other:?}"),
-        }
-        app.settings.connection.auth_enabled = true;
-        app.settings.connection.username = "moi".to_string();
-        app.settings.connection.password = "mot de passe".to_string();
-        match app.web_gui_action("http://localhost:8384/".to_string()) {
-            Action::OpenWebGuiAuth {
-                url,
-                username,
-                password,
-            } => {
-                assert_eq!(url, "http://localhost:8384/");
-                assert_eq!(username, "moi");
-                assert_eq!(password, "mot de passe");
-            }
-            other => panic!("unexpected action: {other:?}"),
-        }
-        app.settings.connection.auth_enabled = false;
-        match app.web_gui_action("http://localhost:8384".to_string()) {
-            Action::OpenWebGui(_) => {}
-            other => panic!("unexpected action: {other:?}"),
-        }
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
     fn launcher_messages_stay_next_to_the_button() {
         let dir = temp_dir("launchmsg");
         let mut app = StApp::new(dir.join("settings.toml"), dir.join("st-desktop"));
@@ -2822,9 +2793,17 @@ mod tests {
         assert!(app.just_done(DoneAction::Start));
         assert!(app.launcher_message.is_some());
         assert!(app.notice.is_none());
-        app.handle(Message::LauncherStopped(Ok(())));
+        app.handle(Message::LauncherRestarted(Ok(())));
+        assert!(app.launcher_running);
+        assert!(app.just_done(DoneAction::Restart));
+        app.handle(Message::LauncherRestarted(Err("absent".to_string())));
         assert!(!app.launcher_running);
-        assert!(app.just_done(DoneAction::Stop));
+        assert!(app
+            .launcher_message
+            .as_ref()
+            .is_some_and(|(text, ok)| !ok && text.contains("redémarrer")));
+        app.settings.connection.stop_syncthing_on_exit = true;
+        assert!(app.stop_syncthing_on_exit());
         app.handle(Message::BinaryPicked(Some("C:\\Syncthing\\syncthing.exe".to_string())));
         assert_eq!(
             app.settings_draft.connection.syncthing_binary,

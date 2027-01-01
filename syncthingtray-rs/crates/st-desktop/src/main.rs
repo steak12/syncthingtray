@@ -5,6 +5,8 @@
 //! devices, journal, settings) and the first-run wizard. The
 //! background session runs on a Tokio task and talks to Syncthing.
 
+use std::time::{Duration, Instant};
+
 use tokio::sync::mpsc;
 
 use eframe::egui;
@@ -13,7 +15,8 @@ use st_core::settings::{AppSettings, ConnectionSettings};
 use st_ui::app::{launch_action, Action, Message, StApp};
 use st_ui::session::{self, Command, SessionUpdate};
 
-mod web_proxy;
+/// Delay between the stop and the start of a Syncthing restart.
+const RESTART_DELAY: Duration = Duration::from_millis(600);
 
 struct DesktopApp {
     app: StApp,
@@ -24,8 +27,8 @@ struct DesktopApp {
     /// Sends commands to the running session.
     commands: Option<mpsc::UnboundedSender<Command>>,
     session_task: Option<tokio::task::JoinHandle<()>>,
-    /// Local proxy that logs the browser in to the Syncthing web interface.
-    web_proxy: Option<web_proxy::CachedProxy>,
+    /// Restart of the built-in Syncthing waiting for its short delay.
+    restart_pending: Option<(Instant, ConnectionSettings)>,
 }
 
 impl DesktopApp {
@@ -62,7 +65,7 @@ impl DesktopApp {
             launcher,
             commands: None,
             session_task: None,
-            web_proxy: None,
+            restart_pending: None,
         }
     }
 
@@ -122,31 +125,6 @@ impl DesktopApp {
                     ctx.request_repaint();
                 }
             }
-            Action::OpenWebGuiAuth {
-                url,
-                username,
-                password,
-            } => {
-                let opened = if url.trim().to_ascii_lowercase().starts_with("http://") {
-                    // Browsers strip user:pass from URLs: open a local proxy
-                    // that adds the Authorization header to every request.
-                    web_proxy::url_for(
-                        &mut self.web_proxy,
-                        self.runtime.handle(),
-                        &url,
-                        &username,
-                        &password,
-                    )
-                    .and_then(|proxy_url| open_external(&proxy_url).map_err(|err| err.to_string()))
-                } else {
-                    credentials_url(&url, &username, &password)
-                        .and_then(|target| open_external(&target).map_err(|err| err.to_string()))
-                };
-                if let Err(err) = opened {
-                    notice(&sender, format!("Impossible d'ouvrir le navigateur : {err}"), false);
-                    ctx.request_repaint();
-                }
-            }
             Action::Retry => {}
             Action::RetryConnection(connection) => {
                 // "Réessayer" restarts the built-in Syncthing when it is
@@ -171,18 +149,19 @@ impl DesktopApp {
                 self.start_session(connection, &ctx);
                 ctx.request_repaint();
             }
-            Action::StopSyncthing(connection) => {
-                let result = self.launcher.kill();
-                let _ = sender.send(Message::LauncherStopped(result.map_err(|err| err.to_string())));
-                // Syncthing may not be our child (started earlier or already
-                // running): ask it to stop through its API as well.
-                self.runtime.spawn(async move {
-                    if let Ok(client) = connection.build_client() {
-                        if client.detect_flavor().await.is_ok() {
-                            let _ = client.shutdown().await;
-                        }
+            Action::RestartSyncthing(connection) => {
+                // Stop the child at once, then start it again after a short
+                // delay from `ui`.
+                match self.launcher.kill() {
+                    Ok(()) => {
+                        let _ = sender.send(Message::LauncherState(false));
+                        self.restart_pending = Some((Instant::now() + RESTART_DELAY, connection));
+                        ctx.request_repaint_after(RESTART_DELAY);
                     }
-                });
+                    Err(err) => {
+                        let _ = sender.send(Message::LauncherRestarted(Err(err.to_string())));
+                    }
+                }
                 ctx.request_repaint();
             }
             Action::PickBinary => {
@@ -200,6 +179,44 @@ impl DesktopApp {
     }
 }
 
+impl DesktopApp {
+    /// Starts the restart that was waiting for its short delay.
+    fn poll_restart(&mut self, ctx: &egui::Context) {
+        let Some((at, _)) = &self.restart_pending else {
+            return;
+        };
+        let now = Instant::now();
+        if now < *at {
+            ctx.request_repaint_after(*at - now);
+            return;
+        }
+        let (_, connection) = self.restart_pending.take().expect("restart pending");
+        let result = match launch_action(&connection) {
+            Ok(Action::LaunchSyncthing { program, args, home }) => {
+                let started = {
+                    let _guard = self.runtime.enter();
+                    self.launcher.start(&program, &args, home.as_deref())
+                };
+                started.map_err(|err| err.to_string())
+            }
+            Ok(_) => Ok(()),
+            Err(message) => Err(message),
+        };
+        let _ = self.sender.send(Message::LauncherRestarted(result));
+        ctx.request_repaint();
+    }
+
+    /// Stops the built-in Syncthing when the user asked for it at close.
+    fn stop_launcher_on_exit(&mut self) {
+        if !self.app.stop_syncthing_on_exit() || !self.launcher.is_running() {
+            return;
+        }
+        let _ = self
+            .runtime
+            .block_on(self.launcher.stop(Duration::from_millis(1500)));
+    }
+}
+
 impl eframe::App for DesktopApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         while let Ok(message) = self.receiver.try_recv() {
@@ -210,20 +227,12 @@ impl eframe::App for DesktopApp {
         for action in actions {
             self.run(action, &ctx);
         }
+        self.poll_restart(&ctx);
     }
-}
 
-/// URL with the user name and password in it. Used for HTTPS, where the
-/// local HTTP proxy is not available.
-fn credentials_url(url: &str, username: &str, password: &str) -> Result<String, String> {
-    let mut parsed = url::Url::parse(url.trim()).map_err(|err| err.to_string())?;
-    parsed
-        .set_username(username)
-        .map_err(|_| "nom d'utilisateur invalide dans l'adresse".to_string())?;
-    parsed
-        .set_password((!password.is_empty()).then_some(password))
-        .map_err(|_| "mot de passe invalide dans l'adresse".to_string())?;
-    Ok(parsed.to_string())
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.stop_launcher_on_exit();
+    }
 }
 
 fn notice(sender: &mpsc::UnboundedSender<Message>, text: String, ok: bool) {
