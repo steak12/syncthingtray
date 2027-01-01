@@ -1,0 +1,20 @@
+[package]
+name = "st-ui"
+description = "Shared egui interface of Syncthing Tray (Rust): main UI, wizard, settings and session"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+egui = "0.38"
+qrcode = { version = "0.14", default-features = false }
+serde_json = "1"
+st-core = { path = "../st-core" }
+tokio = { version = "1", features = ["sync", "time", "macros"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+wiremock = "0.6"
