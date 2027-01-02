@@ -2068,34 +2068,19 @@ fn editor_modal(
     let width = (screen.width() - 120.0).clamp(360.0, 820.0);
     let max_height = (screen.height() - 64.0).max(240.0);
     let modal_id = egui::Id::unique(id);
-    // An Area remembers the size of its last frame. Because the scroll area
-    // is bounded by that remembered size, the window would stay small after
-    // the main window was made smaller then bigger again, and would not grow
-    // when an error message appears. Ask for a fresh sizing pass when the
-    // main window settled on a new size or when the content outgrew the
-    // visible height while it still fits the screen.
-    let fit_key = modal_id.with("fit");
-    let screen_size = screen.size();
-    // (previous screen size, screen size of the last sizing, content, visible)
-    let prev = ctx.data_mut(|data| data.get_temp::<(egui::Vec2, egui::Vec2, f32, f32)>(fit_key));
-    let need_pass = match prev {
-        Some((prev_screen, sized_screen, content, visible)) => {
-            let stable = (prev_screen - screen_size).length() < 0.5;
-            let resized = (sized_screen - screen_size).length() >= 0.5;
-            let grew = content > visible + 0.5 && content <= max_height + 0.5;
-            stable && (resized || grew)
-        }
-        None => false,
-    };
+    // An Area remembers the size of its last frame. Give the inner UI the
+    // current screen height as its limit on every frame, so the scroll area
+    // can grow, shrink and follow new content without an invisible sizing
+    // pass (which would make the modal flicker while the window is resized).
     let area = egui::Modal::default_area(modal_id)
-        .default_size(egui::vec2(width + 40.0, max_height + 40.0))
-        .sizing_pass(need_pass);
+        .default_size(egui::vec2(width + 40.0, max_height + 40.0));
     let response = egui::Modal::new(modal_id)
         .area(area)
         .backdrop_color(Color32::from_black_alpha(160))
         .frame(frame)
         .show(ctx, |ui| {
             ui.set_width(width);
+            ui.set_max_height(max_height);
             // Tighter spacing keeps the form short and easy to read.
             ui.spacing_mut().item_spacing.y = 4.0;
             egui::ScrollArea::vertical()
@@ -2107,13 +2092,6 @@ fn editor_modal(
         response.inner.content_size.y,
         response.inner.inner_rect.height(),
     );
-    let sized_screen = match prev {
-        Some((_, sized_screen, _, _)) if !need_pass => sized_screen,
-        _ => screen_size,
-    };
-    ctx.data_mut(|data| {
-        data.insert_temp(fit_key, (screen_size, sized_screen, result.0, result.1));
-    });
     #[cfg(test)]
     {
         let window = ctx
@@ -3764,14 +3742,21 @@ mod tests {
         }
         let small = modal_sizes().last().unwrap().2;
         assert!(small < full, "modal did not shrink: {small} vs {full}");
-        // Grow the main window again: the modal takes its normal size back.
-        for _ in 0..6 {
-            run(1040.0, 720.0);
-        }
+        // Grow the main window again: the modal takes its normal size back on
+        // the first frame, without an invisible sizing pass.
+        run(1040.0, 720.0);
         let grown = modal_sizes().last().unwrap().2;
         assert!(
             (grown - full).abs() < 2.0,
             "modal stayed small after growing: {grown} vs {full}"
+        );
+        for _ in 0..4 {
+            run(1040.0, 720.0);
+        }
+        let stable = modal_sizes().last().unwrap().2;
+        assert!(
+            (stable - full).abs() < 2.0,
+            "modal changed size after growing: {stable} vs {full}"
         );
     }
 
